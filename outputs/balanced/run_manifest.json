@@ -1,5 +1,5 @@
 {
-  "created_utc": "2026-11-24T20:39:43.225372+00:00",
+  "created_utc": "2026-11-29T16:42:31.271107+00:00",
   "entry_mode": "balanced",
   "entry_policy": {
     "name": "balanced",
@@ -23,26 +23,26 @@
     "atr_multiple": 2.5
   },
   "sha256": {
-    "data/markets_database10years.csv": "7ab02e800dda1bf34ba1a659dd0702112bf813b406b205605aa262575b4cd5d2",
+    "data/markets_database10years.csv": "1d0b4375a8cf3600db60ac8240b5c6bfb12e154c43002f80995aa515f164bf8b",
     "execution_policy.py": "0e049b475a657cc893269816888978538a676984182dbf81142a9bc737acfe9f",
-    "models/xgboost_model_2022.json": "75db4f88eb0c8aa6f8a78629dc38ec37eb2250f3974e3d5ed9e1d2f3ec7328eb",
-    "models/xgboost_model_2023.json": "0f507cb4d58ed354ad387a7725ed90574c75fa33ce52273cf10b12baa67045e0",
-    "models/xgboost_model_2024.json": "fe19df9a16780d61b0278ceb5727a66186549b4cd480c52943acfde3406257f8",
-    "models/xgboost_model_2025.json": "06316d773ab60d30630efee5e1169be0d4bd1115fe5e3a221e0e2d0b8e296bed",
-    "models/xgboost_model_2026.json": "0ca5aa4d8f96ec69064d14ab1e2921afa290adf65e22ebd1f17e017730270a7b",
-    "models/xgboost_ultimate.json": "0ca5aa4d8f96ec69064d14ab1e2921afa290adf65e22ebd1f17e017730270a7b",
+    "models/xgboost_model_2022.json": "0c447bbb60b017313f48492b9d248eb34fbc969499a5e69b6d01d760c59a3db3",
+    "models/xgboost_model_2023.json": "f533f6fde9cb873f9bf1c4e9c0c8e9d172e85b72aa5e005f626901b515f85498",
+    "models/xgboost_model_2024.json": "5f245bf72f6a2c5d797a2500b99235402c9dd26f0236e3786b37adb24b3c50d4",
+    "models/xgboost_model_2025.json": "a0580eaf483e348875eaf062250c4b37f8088f83a2c204008a265729b67c50b9",
+    "models/xgboost_model_2026.json": "d67894b451332a6476b07e8c5d28daf9f85a6fc2b6c16f18d6d495761fcf42ba",
+    "models/xgboost_ultimate.json": "d67894b451332a6476b07e8c5d28daf9f85a6fc2b6c16f18d6d495761fcf42ba",
     "quant_bot.py": "61e2cc4c4cb3b392851da9f7dc00da3a9181dc6ce6eaf727783cc18826ab381a",
     "run_audit.py": "8da3237ef853448f6328998b9815f8f4eb2bff59df8be8c41e72151fe56e8c23",
     "vn30_universe.py": "d4b2769f4b307bf465c68b52ce4b9e0d2cefafb048db1354f2dd66f9dd019e6f"
   },
   "input_frames_sha256": {
-    "market": "4a418b1731b3b15d0ee84b500c9a3d2be8b5364c20c281d00e10819d1b09c0b4",
-    "open": "f4d254e0055beadb7d892e8e6005b0bbf79583cc949123cfb7d60ca769d2b0d0",
-    "high": "325812d7fef6909b1b67fbc1a9568efe87fc254c0bb384ac5cce96f4221909ae",
-    "low": "2b86039d5e2c4b684e779c08a9b563fa317145276d48970433391e70acf62896",
-    "close": "7a0f53cfecfe2345ee78daf474ad14a507267afe893dee80a47d67def3200a4e",
-    "volume": "baa1f73ed889252baf60001fc80651d2897f458646d1ed915d7b821d4600a86d",
-    "ai_scores": "de320e1fcc1aa9303b84648a6e5fe74c2768f1762b715d2c25179820209678f2"
+    "market": "ad957b6ceee7e78bcd95c983b95e0f1f44693127d5d087595f7461996f596fd7",
+    "open": "d9e77e7088063b7c05896594056d9bd2ab5fad758cf2b0748022ffcc26e6524c",
+    "high": "95669dadae5c0ed31412109d3063dc09177e168c5f6d2ffb5411bb1e6e64ade6",
+    "low": "df5ec558fd09899c461754ce9a1c1aeb3016ab0f295ba073e011ac2529745026",
+    "close": "9f7d8e5bb9403510ac20a9715b86f6924eefd10bd4ed1aed98b57cd5c24047bb",
+    "volume": "d8fa977f446bb97079897c12357787695b4125377143c23c969b9c5681aac573",
+    "ai_scores": "881e1679af29510574d20a3ac272d6ae47eb265a5708b3d23f35810ab1200b1f"
   },
   "versions": {
     "python": "3.11.18",
