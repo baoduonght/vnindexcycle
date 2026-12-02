@@ -7357,3 +7357,6 @@ Date,Ticker,Stage,Reason,AI_Score,Threshold,Vol_Ratio,Close,Breakout,Open,High,L
 2026-11-25,,market,macro_buffer|market_trend|ma100|above_ma20|ma20_slope|breadth|adx,,,,,,,,,,,
 2026-11-26,,market,macro_buffer|market_trend|ma100|above_ma20|ma20_slope|distribution|breadth,,,,,,,,,,,
 2026-11-27,,market,macro_buffer|market_trend|ma100|above_ma20|ma20_slope|breadth,,,,,,,,,,,
+2026-11-30,,market,macro_buffer|market_trend|ma100|above_ma20|ma20_slope|breadth,,,,,,,,,,,
+2026-12-01,,market,macro_buffer|market_trend|ma100|above_ma20|ma20_slope|breadth,,,,,,,,,,,
+2026-12-02,,market,macro_buffer|market_trend|ma100|above_ma20|ma20_slope|breadth,,,,,,,,,,,
