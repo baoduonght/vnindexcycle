@@ -1,5 +1,5 @@
 {
-  "created_utc": "2026-12-09T03:14:18.066927+00:00",
+  "created_utc": "2026-12-09T03:46:59.081376+00:00",
   "entry_mode": "profit_guard",
   "entry_policy": {
     "name": "profit_guard",
@@ -31,18 +31,18 @@
     "models/xgboost_model_2025.json": "c3fe37070c453c43a5618b4eb30251759e12a9a72e1ce5ce0fa8e1a6941c2c3e",
     "models/xgboost_model_2026.json": "8c0431297b9d32b46649705102034aca7fe5484bf042482f488c7ea6b276b994",
     "models/xgboost_ultimate.json": "8c0431297b9d32b46649705102034aca7fe5484bf042482f488c7ea6b276b994",
-    "quant_bot.py": "a066f02985f456585dc0abe71e80c06a7d0d4218742090557bb86ca77799a25f",
+    "quant_bot.py": "504e73671ce110218cee14fc5d0f145daf2fbf1a8b73dc2d23752c11913f26bf",
     "run_audit.py": "8da3237ef853448f6328998b9815f8f4eb2bff59df8be8c41e72151fe56e8c23",
     "vn30_universe.py": "d4b2769f4b307bf465c68b52ce4b9e0d2cefafb048db1354f2dd66f9dd019e6f"
   },
   "input_frames_sha256": {
     "market": "506cfd369d136903ffcf2e2e1fd2d6a53e0fdb51a3863cb745c55c155e84ed62",
-    "open": "6a58d00ddbbeadab9da31797b5ac8aeb46412474f97c5274483ce544c2d21c78",
-    "high": "c54f78d938e1163f1a18069903a339f9bcd9cf96e04782a4e0b1527fb165bbaa",
-    "low": "ec4332c14c8fdd04ba444e292a66184a8d9b6337476e395c4f3387da25f48c0d",
-    "close": "b8f3c5f3a1ab5f0648c9fc029348c96ab196ec1215f99cb9d08ded1db21da2b4",
-    "volume": "07e67eaac506b68bcbe208e56e000d289f24db02450d22a8d6df55dc75d4bd12",
-    "ai_scores": "5f6728dff271d1b11c71ecb17827f35982af95ea1d7096d4f02f9da61897313f"
+    "open": "b39d480916478f42dc9446b0703f4446de6d51353ef43beb87aa5f2a86ddd6b0",
+    "high": "cf6b73ce58690dbf0420099dba27137783517f58d68d871ca38ad4cb2956e62f",
+    "low": "d1f372ac398aa8e350b2ca615b665e38ecc8c2ade94975818da0c3cba84a7409",
+    "close": "0bb6a7ad16691e125b0ce8c75e796864a014427dbfcc83147d7714e430ab954a",
+    "volume": "eb9da02593fa0106208a81173a5f8bc10ec6cc6d3742960d549709195f110a82",
+    "ai_scores": "6bd6dea60948edfef313f1b63a29db3053e14b0320436ff25100bb7f8c291568"
   },
   "versions": {
     "python": "3.11.18",
