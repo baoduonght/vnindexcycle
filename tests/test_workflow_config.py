@@ -81,6 +81,23 @@ class WorkflowModeTests(unittest.TestCase):
         self.assertEqual(value.args[0].value.id, 'os')
         self.assertEqual(value.args[0].attr, 'environ')
 
+    def test_weekday_schedule_runs_trading_and_skips_retraining(self):
+        self.assertIn("- cron: '30 8 * * 1-5'", self.workflow)
+        quant_step = self.step_running('quant_bot.py')
+        commit_step = next(step for step in self.steps if 'git add outputs/trading_log.csv' in step)
+        for step in (quant_step, commit_step):
+            condition = next(line.strip() for line in step.splitlines() if line.strip().startswith('if:'))
+            self.assertIn("github.event.schedule == '30 8 * * 1-5'", condition)
+        training_steps = [step for step in self.steps
+                          if 'run: python macro_database.py' in step
+                          or 'run: python train_bot.py' in step
+                          or 'git add models/xgboost_*.json' in step]
+        for step in training_steps:
+            condition = next(line.strip() for line in step.splitlines() if line.strip().startswith('if:'))
+            self.assertNotIn('30 8 * * 1-5', condition)
+        macro_schedule = (ROOT / '.github/workflows/schedule.yml').read_text(encoding='utf-8')
+        self.assertIn("- cron: '10 8 * * 1-5'", macro_schedule)
+
 
 if __name__ == '__main__':
     unittest.main()

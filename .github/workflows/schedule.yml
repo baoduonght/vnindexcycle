@@ -2,7 +2,8 @@ name: Daily Macro Tracker
 
 on:
   schedule:
-    - cron: '0 6 * * 1-5'
+    # Chạy 15:10 chiều Thứ 2 - Thứ 6 (08:10 UTC), ngay sau khi sàn HOSE đóng cửa ATC
+    - cron: '10 8 * * 1-5'
   workflow_dispatch: 
 
 jobs:
@@ -38,4 +39,5 @@ jobs:
           git config --global user.email 'github-actions[bot]@users.noreply.github.com'
           git add data/*.csv
           git commit -m "Auto-update: Macro data [skip ci]" || exit 0
+          git pull --rebase origin main || true
           git push

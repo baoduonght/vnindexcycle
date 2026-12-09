@@ -2,7 +2,10 @@ name: HỆ THỐNG QUANT VN30
 
 on:
   schedule:
-    # Chạy toàn bộ chu trình (Train AI + Quét 2 chế độ) vào 15:00 Chủ nhật hằng tuần (08:00 UTC)
+    # 🎯 NHÁNH THỰC CHIẾN HẰNG NGÀY: Quét tín hiệu đóng cửa & báo Telegram vào 15:30 chiều Thứ 2 - Thứ 6 (08:30 UTC)
+    - cron: '30 8 * * 1-5'
+
+    # 🧠 NHÁNH CUỐI TUẦN: Cập nhật Vĩ mô, kiểm tra/đúc Model năm mới & tổng kết vào 15:00 Chủ nhật (08:00 UTC)
     - cron: '0 8 * * 0'
 
   workflow_dispatch:
@@ -84,7 +87,7 @@ jobs:
       # NHÁNH 2: NGẮM BẮN & BÁO CÁO (1 STEP DUY NHẤT ĐỂ PASS WORKFLOW CONTRACT)
       # ==========================================
       - name: 🎯 Bắn tín hiệu Telegram (quant_bot.py)
-        if: github.event.schedule == '0 8 * * 0' || github.event_name == 'workflow_dispatch'
+        if: github.event.schedule == '30 8 * * 1-5' || github.event.schedule == '0 8 * * 0' || github.event_name == 'workflow_dispatch'
         env:
           ENTRY_MODE: ${{ inputs.entry_mode || 'balanced' }}
           RUN_EXPECTED_ENTRY_MODE: ${{ inputs.entry_mode || 'balanced' }}
@@ -97,11 +100,12 @@ jobs:
         run: python quant_bot.py
 
       - name: 📊 Cập nhật Sổ Kế Toán outputs/*.csv lên Github (cho Power BI)
-        if: github.event.schedule == '0 8 * * 0' || github.event_name == 'workflow_dispatch'
+        if: github.event.schedule == '30 8 * * 1-5' || github.event.schedule == '0 8 * * 0' || github.event_name == 'workflow_dispatch'
         run: |
           git config --global user.name "Quant AutoBot"
           git config --global user.email "bot@quant.com"
           git add outputs/trading_log.csv outputs/daily_nav.csv outputs/completed_trades.csv outputs/signal_diagnostics.csv outputs/run_manifest.json
           if [ -d "outputs/balanced" ]; then git add outputs/balanced/*.csv outputs/balanced/*.json; fi
           git commit -m "📊 [Auto-Update] Cập nhật sổ kế toán giao dịch & chu kỳ vị thế cho Power BI" || echo "Không có giao dịch mới để commit"
+          git pull --rebase origin main || true
           git push
