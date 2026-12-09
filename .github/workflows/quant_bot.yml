@@ -47,7 +47,7 @@ jobs:
           pip install -r requirements-winrate.txt
           pip install yfinance plotly python-dotenv pandas-datareader
           pip install --extra-index-url https://vnstocks.com/api/packages "vnstock-oapi>=0.1.0,<1" || echo "Không cài được vnstock-oapi, dùng fallback direct API"
-          pip install git+https://github.com/rongardF/tvdatafeed.git
+          pip install git+https://github.com/rongardF/tvdatafeed.git || echo "Không cài được tvdatafeed (repo không còn truy cập được), bỏ qua nguồn TradingView"
 
       - name: Kiểm tra logic trước khi chạy
         run: python run_tests.py

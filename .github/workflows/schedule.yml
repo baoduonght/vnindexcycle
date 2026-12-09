@@ -23,7 +23,7 @@ jobs:
       - name: Cài đặt các thư viện cần thiết
         run: |
           pip install pandas yfinance requests beautifulsoup4 pandas-datareader
-          pip install git+https://github.com/rongardF/tvdatafeed.git
+          pip install git+https://github.com/rongardF/tvdatafeed.git || echo "Không cài được tvdatafeed (repo không còn truy cập được), bỏ qua nguồn TradingView"
 
       - name: Chạy Bot thu thập dữ liệu
         env:
