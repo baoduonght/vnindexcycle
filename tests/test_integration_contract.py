@@ -112,6 +112,49 @@ class BotIntegrationContractTests(unittest.TestCase):
                               and node.value.attr == "nan"]
         self.assertEqual(silent_assignments, [])
 
+    def test_macro_publication_lag_ffills_before_shifting(self):
+        for filename in ("quant_bot.py", "train_bot.py"):
+            tree = ast.parse((ROOT / filename).read_text(encoding="utf-8"))
+            checked = set()
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Assign):
+                    continue
+                for target in node.targets:
+                    if (isinstance(target, ast.Subscript)
+                            and isinstance(target.value, ast.Name)
+                            and target.value.id == "macro_df"
+                            and isinstance(target.slice, ast.Constant)
+                            and target.slice.value in ("DXY", "US10Y")):
+                        call = node.value
+                        if (isinstance(call, ast.Call)
+                                and isinstance(call.func, ast.Attribute)
+                                and call.func.attr == "shift"):
+                            receiver = call.func.value
+                            self.assertIsInstance(receiver, ast.Call, f"{filename} {target.slice.value}")
+                            self.assertIsInstance(receiver.func, ast.Attribute, f"{filename} {target.slice.value}")
+                            self.assertEqual(receiver.func.attr, "ffill", f"{filename} {target.slice.value}")
+                            checked.add(target.slice.value)
+            self.assertEqual(checked, {"DXY", "US10Y"}, filename)
+
+    def test_sector_cap_defaults_to_two_for_split_size(self):
+        assignments = [node for node in self.tree.body
+                       if isinstance(node, ast.Assign)
+                       and any(isinstance(t, ast.Name) and t.id == "MAX_PER_SECTOR"
+                               for t in node.targets)]
+        self.assertEqual(len(assignments), 1)
+        constants = [node.value for node in ast.walk(assignments[0].value)
+                     if isinstance(node, ast.Constant) and isinstance(node.value, str)]
+        self.assertEqual(constants, ["MAX_PER_SECTOR", "2"])
+
+    def test_training_script_freezes_existing_walk_forward_models(self):
+        train_tree = ast.parse((ROOT / "train_bot.py").read_text(encoding="utf-8"))
+        loader = function_named(train_tree, "_load_frozen_model")
+        self.assertIsNotNone(loader)
+        train_main = function_named(train_tree, "main")
+        strings = {node.value for node in ast.walk(train_main)
+                   if isinstance(node, ast.Constant) and isinstance(node.value, str)}
+        self.assertIn("FORCE_RETRAIN_HISTORY", strings)
+
 
 class ComparisonAccountingTests(unittest.TestCase):
     def setUp(self):

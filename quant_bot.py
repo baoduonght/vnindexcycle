@@ -128,7 +128,7 @@ ENABLE_DYNAMIC_PERCENTILE_AI = os.environ.get('ENABLE_DYNAMIC_PERCENTILE_AI', 'T
 ENABLE_ASYMMETRIC_ATR_EXIT = os.environ.get('ENABLE_ASYMMETRIC_ATR_EXIT', 'True').lower() in ('true', '1', 'yes')
 ENABLE_MA20_SLOPE_FILTER = os.environ.get('ENABLE_MA20_SLOPE_FILTER', 'True').lower() in ('true', '1', 'yes')
 ENABLE_ANTI_CHASE_FILTER = os.environ.get('ENABLE_ANTI_CHASE_FILTER', 'True').lower() in ('true', '1', 'yes')
-MAX_PER_SECTOR = int(os.environ.get('MAX_PER_SECTOR', '1'))        # Nới trần 2 mã/ngành, áp dụng Split-Size (10% NAV/lệnh khi cùng ngành)
+MAX_PER_SECTOR = int(os.environ.get('MAX_PER_SECTOR', '2'))        # Nới trần 2 mã/ngành, áp dụng Split-Size (10% NAV/lệnh khi cùng ngành)
 MAX_PER_ECOSYSTEM = int(os.environ.get('MAX_PER_ECOSYSTEM', '2'))  # Nới trần 2 mã/hệ sinh thái, áp dụng Split-Size (10% NAV/lệnh khi cùng hệ sinh thái)
 HARD_STOPLOSS_FLOOR = float(os.environ.get('HARD_STOPLOSS_FLOOR', '-0.10'))  # Biên dưới tuyệt đối cắt lỗ động (mã biến động mạnh tối đa -8.5%)
 ATR_STOPLOSS_MULTIPLIER = float(os.environ.get('ATR_STOPLOSS_MULTIPLIER', '2.5'))  # Hệ số ATR cho cắt lỗ động: max(FLOOR, -ATR_MULT * ATR_pct)
@@ -422,6 +422,8 @@ def run_ai_quant_system(
     MIN_HOLD_DAYS = 3                  # Chu kỳ T+2.5 (mua Open ngày t, bán sớm nhất Open ngày t+3)
     
     AI_THRESHOLD = 0.60                # Ngưỡng AI Score chọn lọc cao cấp (Lọc bỏ bẫy Breakout phân khúc 0.55-0.59)
+    AI_PERCENTILE_FLOOR = float(os.environ.get('AI_PERCENTILE_FLOOR', '0.55'))  # Sàn ngưỡng percentile động (có thể chỉnh qua env var)
+    AI_PERCENTILE_CAP = float(os.environ.get('AI_PERCENTILE_CAP', '0.60'))      # Trần ngưỡng percentile động
     VOL_BREAKOUT_RATIO = 1.2           # Volume đột biến >= 1.2x MA20 (Nhạy bén bắt trúng chân sóng lớn)
     ADX_MIN = 18                       # Bắt xu hướng thị trường ADX > 18
     MAX_BUYS_PER_DAY = 2               # Tối đa 2 lệnh mua / ngày (Giải ngân phân lớp)
@@ -1143,7 +1145,7 @@ def run_ai_quant_system(
             valid_scores = win_matrix[~np.isnan(win_matrix)]
             if len(valid_scores) >= 50:
                 p80 = np.percentile(valid_scores, 80)
-                current_ai_threshold = float(np.clip(p80, 0.55, 0.60))
+                current_ai_threshold = float(np.clip(p80, AI_PERCENTILE_FLOOR, AI_PERCENTILE_CAP))
             else:
                 current_ai_threshold = 0.58
         else:
@@ -1499,11 +1501,12 @@ def main():
     if 'FED_LIQUIDITY' in macro_df.columns:
         macro_df['FED_LIQUIDITY'] = pd.to_numeric(macro_df['FED_LIQUIDITY'], errors='coerce').ffill().shift(1)
 
-    # ĐỒNG BỘ THỜI ĐIỂM CÔNG BỐ (PUBLICATION LAG):
+    # ĐỒNG BỘ THỜI ĐIỂM CÔNG BỐ (PUBLICATION LAG) & CHỐNG NAN NGÀY THỨ HAI:
     # Thị trường VN đóng cửa lúc 15:00 (phát tín hiệu 15:30). Dữ liệu đóng cửa Mỹ (DXY, US10Y)
-    # và tỷ giá ngoại hối quốc tế (Yahoo VND=X) kết thúc sau đó. Bắt buộc shift(1) để chống nhìn trước tương lai!
-    macro_df['DXY'] = pd.to_numeric(macro_df['DXY'], errors='coerce').shift(1)
-    macro_df['US10Y'] = pd.to_numeric(macro_df['US10Y'], errors='coerce').shift(1)
+    # và tỷ giá ngoại hối quốc tế (Yahoo VND=X) kết thúc sau đó. Phải ffill() trên trục lịch
+    # đã sort tăng dần rồi mới shift(1) để dòng Chủ nhật/nghỉ lễ không biến Thứ Hai thành NaN!
+    macro_df['DXY'] = pd.to_numeric(macro_df['DXY'], errors='coerce').ffill().shift(1)
+    macro_df['US10Y'] = pd.to_numeric(macro_df['US10Y'], errors='coerce').ffill().shift(1)
     macro_df['USD_VND'] = macro_df['USD_VND'].shift(1)
 
     market_context = vnindex_df[['Date', 'VN_MFI', 'VNINDEX', 'MA200', 'VN_ATR_PCT']].copy()
@@ -1563,8 +1566,9 @@ def main():
     # NẠP MÔ HÌNH WALK-FORWARD EXPANDING RETRAINING (CUỐN CHIẾU TỪNG NĂM)
     # 100% Out-of-Sample, không Look-Ahead Leakage, không Model Obsolescence
     # =====================================================================
+    max_data_year = max(2026, int(ml_master['Date'].str[:4].max())) if not ml_master.empty else 2026
     wf_models = {}
-    for y in [2022, 2023, 2024, 2025, 2026]:
+    for y in range(2022, max_data_year + 1):
         fn = f"models/xgboost_model_{y}.json"
         if os.path.exists(fn):
             try:
@@ -1619,9 +1623,9 @@ def main():
         base_m = get_model_for_year(2022)
         ml_master.loc[pre_2022_mask, 'AI_Score'] = predict_with_model(base_m, ml_master.loc[pre_2022_mask])
 
-    # 2. Các năm Out-of-Sample 2022 -> 2026: Dùng đúng mô hình học trước năm đó!
-    for y in [2022, 2023, 2024, 2025, 2026]:
-        if y == 2026:
+    # 2. Các năm Out-of-Sample 2022 -> max_data_year: Dùng đúng mô hình học trước năm đó!
+    for y in range(2022, max_data_year + 1):
+        if y == max_data_year:
             y_mask = ml_master['Date'] >= f"{y}-01-01"
         else:
             y_mask = (ml_master['Date'] >= f"{y}-01-01") & (ml_master['Date'] < f"{y+1}-01-01")

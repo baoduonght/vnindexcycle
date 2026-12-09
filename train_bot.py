@@ -204,7 +204,38 @@ def fetch_ticker_data(symbol, n_bars=4000):
 
     return None
 
+
+def _load_frozen_model(path):
+    if not os.path.isfile(path) or os.path.getsize(path) == 0:
+        return None
+    try:
+        m = xgb.XGBClassifier()
+        m.load_model(path)
+        return m
+    except Exception as exc:
+        print(f"   ⚠️ File model {path} lỗi định dạng ({exc}), sẽ huấn luyện lại.")
+        return None
+
+
 def main():
+    force_retrain_history = os.environ.get('FORCE_RETRAIN_HISTORY', '0').strip().lower() in ('1', 'true', 'yes')
+    target_max_year = max(2026, datetime.date.today().year)
+    target_years = list(range(2022, target_max_year + 1))
+    os.makedirs("models", exist_ok=True)
+
+    frozen_models = {}
+    if not force_retrain_history:
+        for y in target_years:
+            m_loaded = _load_frozen_model(f"models/xgboost_model_{y}.json")
+            if m_loaded is not None:
+                frozen_models[y] = m_loaded
+        ult_loaded = _load_frozen_model("models/xgboost_ultimate.json")
+        if len(frozen_models) == len(target_years) and ult_loaded is not None:
+            print(f"🔒 ĐÓNG BĂNG LỊCH SỬ: Toàn bộ mô hình Walk-Forward ({target_years[0]} -> {target_years[-1]}) và xgboost_ultimate.json đã tồn tại hợp lệ.")
+            print("   ℹ️ Bỏ qua huấn luyện lại trên dữ liệu API thả nổi để bảo toàn tính tái lập.")
+            print("   ℹ️ Chỉ tự động đúc thêm model mới khi sang năm mới, hoặc khi đặt FORCE_RETRAIN_HISTORY=1.")
+            return
+
     # ==========================================
     # 1. TẢI VN-INDEX & LẬP BỘ LỌC THỊ TRƯỜNG (OHLCV THẬT)
     # ==========================================
@@ -302,11 +333,12 @@ def main():
     macro_df['USD_VND'] = macro_df['USD_VND'].apply(lambda x: np.nan if (pd.notna(x) and (x < 15000.0 or x > 35000.0)) else x)
     macro_df['USD_VND'] = macro_df['USD_VND'].ffill()
 
-    # ĐỒNG BỘ THỜI ĐIỂM CÔNG BỐ (PUBLICATION LAG):
+    # ĐỒNG BỘ THỜI ĐIỂM CÔNG BỐ (PUBLICATION LAG) & CHỐNG NAN NGÀY THỨ HAI:
     # Thị trường VN đóng cửa lúc 15:00 (phát tín hiệu 15:30). Dữ liệu đóng cửa Mỹ (DXY, US10Y)
-    # và tỷ giá ngoại hối quốc tế (Yahoo VND=X) kết thúc sau đó. Bắt buộc shift(1) để chống nhìn trước tương lai!
-    macro_df['DXY'] = pd.to_numeric(macro_df['DXY'], errors='coerce').shift(1)
-    macro_df['US10Y'] = pd.to_numeric(macro_df['US10Y'], errors='coerce').shift(1)
+    # và tỷ giá ngoại hối quốc tế (Yahoo VND=X) kết thúc sau đó. Phải ffill() trên trục lịch
+    # đã sort tăng dần rồi mới shift(1) để dòng Chủ nhật/nghỉ lễ không biến Thứ Hai thành NaN!
+    macro_df['DXY'] = pd.to_numeric(macro_df['DXY'], errors='coerce').ffill().shift(1)
+    macro_df['US10Y'] = pd.to_numeric(macro_df['US10Y'], errors='coerce').ffill().shift(1)
     macro_df['USD_VND'] = macro_df['USD_VND'].shift(1)
 
     market_context = vnindex_df[['Date', 'VN_MFI', 'VNINDEX', 'MA200', 'VN_ATR_PCT']].copy()
@@ -380,6 +412,7 @@ def main():
     train_data['Target'] = train_data['Target'].astype(int)
 
     models_saved = {}
+    newly_trained_years = []
 
     print(f"   📊 Tổng số mẫu dữ liệu trích xuất hợp lệ: {len(train_data):,}")
 
@@ -390,39 +423,49 @@ def main():
     print("   (Purged Walk-Forward: Khóa rò rỉ nhãn tương lai trước 01/01/2022)")
     print("="*65)
     base_train_mask = (train_data['Date'] >= "2012-01-01") & (train_data['Future_Date'] < "2022-01-01")
-    X_base = train_data.loc[base_train_mask, ml_features]
-    y_base = train_data.loc[base_train_mask, 'Target']
-    scale_base = len(y_base[y_base == 0]) / len(y_base[y_base == 1]) if len(y_base[y_base == 1]) > 0 else 1.0
+    if 2022 in frozen_models and not force_retrain_history:
+        models_saved[2022] = frozen_models[2022]
+        print("   🔒 Giữ nguyên mô hình cơ sở đã đóng băng: models/xgboost_model_2022.json")
+    else:
+        X_base = train_data.loc[base_train_mask, ml_features]
+        y_base = train_data.loc[base_train_mask, 'Target']
+        scale_base = len(y_base[y_base == 0]) / len(y_base[y_base == 1]) if len(y_base[y_base == 1]) > 0 else 1.0
 
-    # Trọng số suy giảm theo thời gian: 3 năm gần nhất = 1.0, 4-7 năm = 0.6, >7 năm = 0.3
-    base_weights = compute_time_decay_weights(train_data.loc[base_train_mask, 'Date'], "2022-01-01")
+        # Trọng số suy giảm theo thời gian: 3 năm gần nhất = 1.0, 4-7 năm = 0.6, >7 năm = 0.3
+        base_weights = compute_time_decay_weights(train_data.loc[base_train_mask, 'Date'], "2022-01-01")
 
-    base_model = xgb.XGBClassifier(
-        n_estimators=180,
-        max_depth=5,
-        learning_rate=0.04,
-        subsample=0.8,
-        colsample_bytree=0.8,
-        scale_pos_weight=scale_base,
-        random_state=42,
-        eval_metric='logloss',
-        missing=np.nan
-    )
-    print(f"   ⚙️ Đang huấn luyện trên toàn bộ {base_train_mask.sum():,} mẫu (2012 -> 2021) với Time-Decayed Weights...")
-    base_model.fit(X_base, y_base, sample_weight=base_weights)
+        base_model = xgb.XGBClassifier(
+            n_estimators=180,
+            max_depth=5,
+            learning_rate=0.04,
+            subsample=0.8,
+            colsample_bytree=0.8,
+            scale_pos_weight=scale_base,
+            random_state=42,
+            eval_metric='logloss',
+            missing=np.nan
+        )
+        print(f"   ⚙️ Đang huấn luyện trên toàn bộ {base_train_mask.sum():,} mẫu (2012 -> 2021) với Time-Decayed Weights...")
+        base_model.fit(X_base, y_base, sample_weight=base_weights)
 
-    # Lưu làm model cho năm 2022 và mô hình cơ sở
-    os.makedirs("models", exist_ok=True)
-    base_model.save_model("models/xgboost_model_2022.json")
-    base_model.save_model("models/xgboost_ultimate.json")
-    models_saved[2022] = base_model
-    print("   ✅ Đã hoàn tất và lưu: models/xgboost_model_2022.json & models/xgboost_ultimate.json")
+        # Lưu làm model cho năm 2022
+        os.makedirs("models", exist_ok=True)
+        base_model.save_model("models/xgboost_model_2022.json")
+        models_saved[2022] = base_model
+        newly_trained_years.append(2022)
+        print("   ✅ Đã hoàn tất và lưu: models/xgboost_model_2022.json")
 
-    # 2. HUẤN LUYỆN TIẾP CÁC NĂM OUT-OF-SAMPLE: 2023, 2024, 2025, 2026 (EXPANDING TỪ 2012)
-    for year in [2023, 2024, 2025, 2026]:
+    # 2. HUẤN LUYỆN TIẾP CÁC NĂM OUT-OF-SAMPLE: 2023 -> target_max_year (EXPANDING TỪ 2012)
+    for year in range(2023, target_max_year + 1):
         start_train_date = "2012-01-01"
         end_train_date = f"{year}-01-01"
-        
+        model_filename = f"models/xgboost_model_{year}.json"
+
+        if year in frozen_models and not force_retrain_history:
+            models_saved[year] = frozen_models[year]
+            print(f"   🔒 Giữ nguyên mô hình năm {year} đã đóng băng: {model_filename}")
+            continue
+
         # Purged Walk-Forward: Nhãn Target 30 phiên phải kết thúc nghiêm ngặt trước end_train_date
         train_mask = (train_data['Date'] >= start_train_date) & (train_data['Future_Date'] < end_train_date)
         test_mask = (train_data['Date'] >= end_train_date) & (train_data['Date'] < f"{year + 1}-01-01")
@@ -462,27 +505,31 @@ def main():
                 print(f"      🎯 [OOS {year}] AUC: {auc:.4f} | Precision: {prec:.4f} | Recall: {rec:.4f} (Mẫu kiểm thử: {test_mask.sum():,})")
 
         # Lưu model cho năm đó
-        model_filename = f"models/xgboost_model_{year}.json"
         model.save_model(model_filename)
         models_saved[year] = model
+        newly_trained_years.append(year)
 
-    # Mô hình cập nhật mới nhất cho 2026
+    # Mô hình cập nhật mới nhất (chỉ ghi đè khi có năm mới, ép retrain, hoặc file chưa tồn tại)
     LATEST_MODEL_FILE = "models/xgboost_ultimate.json"
-    if 2026 in models_saved:
-        models_saved[2026].save_model(LATEST_MODEL_FILE)
-    elif models_saved:
+    if models_saved and (force_retrain_history or bool(newly_trained_years) or _load_frozen_model(LATEST_MODEL_FILE) is None):
         last_year = max(models_saved.keys())
         models_saved[last_year].save_model(LATEST_MODEL_FILE)
+        print(f"💾 Mô hình mới nhất (năm {last_year}) đã lưu tại: {LATEST_MODEL_FILE}")
+    else:
+        print(f"🔒 Giữ nguyên {LATEST_MODEL_FILE} đã đóng băng.")
 
-    print(f"\n✅ Đã hoàn tất huấn luyện Rolling Walk-Forward cho các năm {list(models_saved.keys())}!")
-    print(f"💾 Mô hình mới nhất đã lưu tại: {LATEST_MODEL_FILE}")
+    print(f"\n✅ Đã hoàn tất kiểm tra/huấn luyện Rolling Walk-Forward cho các năm {sorted(models_saved.keys())} (đúc mới: {newly_trained_years})!")
 
     # Bảng xếp hạng Feature Importances của mô hình mới nhất
-    latest_model = models_saved.get(2026, list(models_saved.values())[-1])
-    importances = pd.Series(latest_model.feature_importances_, index=ml_features).sort_values(ascending=False)
-    print("\n🏆 BẢNG XẾP HẠNG TẦM QUAN TRỌNG CỦA CÁC BIẾN (FEATURE IMPORTANCES - LATEST):")
-    for feat, imp in importances.items():
-        print(f"   • {feat:<18}: {imp*100:.2f}%")
+    if models_saved:
+        try:
+            latest_model = models_saved[max(models_saved.keys())]
+            importances = pd.Series(latest_model.feature_importances_, index=ml_features).sort_values(ascending=False)
+            print("\n🏆 BẢNG XẾP HẠNG TẦM QUAN TRỌNG CỦA CÁC BIẾN (FEATURE IMPORTANCES - LATEST):")
+            for feat, imp in importances.items():
+                print(f"   • {feat:<18}: {imp*100:.2f}%")
+        except Exception as exc:
+            print(f"   ℹ️ Không thể đọc feature_importances_ từ model đóng băng ({exc}).")
 
 if __name__ == "__main__":
     main()
