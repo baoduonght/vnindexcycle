@@ -155,6 +155,14 @@ class BotIntegrationContractTests(unittest.TestCase):
                    if isinstance(node, ast.Constant) and isinstance(node.value, str)}
         self.assertIn("FORCE_RETRAIN_HISTORY", strings)
 
+    def test_second_sector_slot_requires_leader_upgrade_and_weighted_slots(self):
+        weight_fn = function_named(self.runner, "position_slot_weight")
+        self.assertIsNotNone(weight_fn)
+        strings = {node.value for node in ast.walk(self.runner)
+                   if isinstance(node, ast.Constant) and isinstance(node.value, str)}
+        self.assertIn("same_day_sector_cap", strings)
+        self.assertIn("sector_held_not_leader_upgrade", strings)
+
 
 class ComparisonAccountingTests(unittest.TestCase):
     def setUp(self):

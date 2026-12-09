@@ -469,6 +469,9 @@ def run_ai_quant_system(
     next_trade_id = 1
     completed_trades = []
 
+    def position_slot_weight(pos):
+        return 0.5 if pos.get('is_split_size', False) else 1.0
+
     def get_stock_valuation_at_open(curr_date, bar_i):
         """
         Định giá danh mục cổ phiếu tại thời điểm đầu phiên (Open[t]).
@@ -632,14 +635,16 @@ def run_ai_quant_system(
             
             buys_today = 0
             for cand in pending_buys:
-                empty_slots = MAX_SLOTS - len(held)
-                if empty_slots <= 0 or cash < 2_000_000 or buys_today >= MAX_BUYS_PER_DAY or rem_exposure_budget <= 0:
+                used_slots_open = sum(position_slot_weight(pos) for pos in held.values())
+                empty_slots = MAX_SLOTS - used_slots_open
+                if empty_slots < 0.5 - 1e-9 or cash < 2_000_000 or buys_today >= MAX_BUYS_PER_DAY or rem_exposure_budget <= 0:
                     break
                 c = cand['ticker']
                 if c in held:
                     continue
                 
-                # Kiểm tra trần ngành và hệ sinh thái thực tế tại thời điểm khớp (kèm cơ chế Split-Size)
+                # Kiểm tra trần ngành & hệ sinh thái thực tế tại thời điểm khớp:
+                # Mặc định 1 mã/ngành (và 1 mã/HST); chỉ mở mã thứ 2 khi là Leader Upgrade từ ATC
                 cand_sec = SECTOR_MAP.get(c, 'OTHER')
                 cand_eco = ECOSYSTEM_MAP.get(c, c)
                 sec_cap_limit = MAX_PER_SECTOR
@@ -647,6 +652,8 @@ def run_ai_quant_system(
                 current_sec_count = sum(1 for h in held if SECTOR_MAP.get(h, 'OTHER') == cand_sec)
                 current_eco_count = sum(1 for h in held if ECOSYSTEM_MAP.get(h, h) == cand_eco)
                 if current_sec_count >= sec_cap_limit or current_eco_count >= eco_cap_limit:
+                    continue
+                if (current_sec_count >= 1 or current_eco_count >= 1) and not cand.get('is_leader_upgrade', False):
                     continue
 
                 # BẮT BUỘC: Khớp tại Open[t]. TUYỆT ĐỐI KHÔNG fallback về Close[t] cùng ngày
@@ -670,7 +677,13 @@ def run_ai_quant_system(
                 rebalance_targets = cand.get('rebalance_targets', [])
                 is_split_pos = cand.get('is_split_size', False)
 
-                if is_leader_upgrade:
+                if empty_slots < 1.0 - 1e-9:
+                    # Danh mục chỉ còn đúng 0.5 slot trống -> cấp 0.5 slot (10% NAV) để dùng hết hạn mức mà không vượt 5.0 slot
+                    slot_multiplier = 0.5
+                    is_split_pos = True
+                    is_leader_upgrade = False
+                    rebalance_targets = []
+                elif is_leader_upgrade:
                     slot_multiplier = 1.0
                     is_split_pos = False
                 else:
@@ -1179,18 +1192,27 @@ def run_ai_quant_system(
                      'adx': market_adx > ADX_MIN}
             record(date, '', 'market', '|'.join(k for k, v in gates.items() if not v))
 
-        projected_held_count = len(held) - len(pending_sells)
+        pending_full_sell_tickers = {s[0] for s in pending_sells if 'Hoán đổi 50%' not in s[1]}
+        pending_half_sell_tickers = {s[0] for s in pending_sells if 'Hoán đổi 50%' in s[1]}
+        projected_used_slots = 0.0
+        for h_tick, h_pos in held.items():
+            if h_tick in pending_full_sell_tickers:
+                continue
+            elif h_tick in pending_half_sell_tickers and not h_pos.get('is_split_size', False):
+                projected_used_slots += 0.5
+            else:
+                projected_used_slots += position_slot_weight(h_pos)
 
         if is_full_trend_ok:
             can_enter_new_trades = (allowed_stock_cap > 0)
-            available_slots = MAX_SLOTS - projected_held_count
+            available_slots = max(0.0, MAX_SLOTS - projected_used_slots)
             trade_signal_label = 'Breakout'
         else:
             can_enter_new_trades = False
-            available_slots = 0
+            available_slots = 0.0
             trade_signal_label = 'None'
 
-        if available_slots > 0 and can_enter_new_trades:
+        if available_slots >= 0.5 - 1e-9 and can_enter_new_trades:
             buy_candidates = []
             vol_target = vol_breakout_target
 
@@ -1266,62 +1288,79 @@ def run_ai_quant_system(
                         })
 
             if buy_candidates:
-                # GIẢI PHÁP 2: SẮP XẾP ƯU TIÊN THEO ĐỘNG LƯỢNG GIÁ THAY VÌ BẢNG CHỮ CÁI
-                # 1. Điểm AI Score cao nhất
-                # 2. Tỷ lệ bứt phá đỉnh 20 phiên (% Breakout) mạnh nhất
-                # 3. Sức mạnh giá tương đối (RS / Tỷ suất sinh lời 20 phiên gần nhất) cao nhất
+                active_held_for_cap = [h for h in held if h not in pending_full_sell_tickers]
+                held_sectors = {SECTOR_MAP.get(h, 'OTHER') for h in active_held_for_cap}
+                held_ecosystems = {ECOSYSTEM_MAP.get(h, h) for h in active_held_for_cap}
+
+                # SẮP XẾP ƯU TIÊN ĐA TẦNG (PHƯƠNG ÁN A):
+                # 1. Ưu tiên ngành & hệ sinh thái mới chưa nắm giữ (1 > 0) để mã thứ 2 cùng ngành không cướp slot cuối của ngành mới
+                # 2. Điểm AI Score cao nhất -> % Breakout đỉnh 20 phiên -> RS 20 phiên
                 buy_candidates = sorted(
                     buy_candidates,
-                    key=lambda x: (round(x['score'], 3), round(x['breakout_pct'], 4), round(x['ret_20'], 4)),
+                    key=lambda x: (
+                        1 if (x['sector'] not in held_sectors and x['ecosystem'] not in held_ecosystems) else 0,
+                        round(x['score'], 3),
+                        round(x['breakout_pct'], 4),
+                        round(x['ret_20'], 4),
+                    ),
                     reverse=True
                 )
                 
-                # KHÓA TRẦN NGÀNH & HỆ SINH THÁI (KÈM CƠ CHẾ SPLIT-SIZE ALLOCATION)
+                # MẶC ĐỊNH 1 MÃ/NGÀNH; CHỈ MỞ MÃ THỨ 2 KHI LÀ LEADER UPGRADE (+0.03 AI) + ĐẾM ĐÚNG 0.5 SLOT
+                LEADER_MIN_AI_MARGIN = 0.03
                 selected_buys = []
+                slots_selected = 0.0
                 for cand in buy_candidates:
-                    if len(selected_buys) >= MAX_BUYS_PER_DAY or len(selected_buys) >= available_slots:
+                    rem_slots = available_slots - slots_selected
+                    if len(selected_buys) >= MAX_BUYS_PER_DAY or rem_slots < 0.5 - 1e-9:
                         break
                     
                     sec = cand['sector']
                     eco = cand['ecosystem']
 
-                    sec_in_held = sum(1 for h in held if SECTOR_MAP.get(h, 'OTHER') == sec and h not in [s[0] for s in pending_sells])
+                    sec_in_held = sum(1 for h in active_held_for_cap if SECTOR_MAP.get(h, 'OTHER') == sec)
                     sec_in_selected = sum(1 for b in selected_buys if b.get('sector') == sec)
 
-                    eco_in_held = sum(1 for h in held if ECOSYSTEM_MAP.get(h, h) == eco and h not in [s[0] for s in pending_sells])
+                    eco_in_held = sum(1 for h in active_held_for_cap if ECOSYSTEM_MAP.get(h, h) == eco)
                     eco_in_selected = sum(1 for b in selected_buys if b.get('ecosystem') == eco)
                     
-                    sec_cap_limit = MAX_PER_SECTOR
-                    if (sec_in_held + sec_in_selected) < sec_cap_limit and (eco_in_held + eco_in_selected) < MAX_PER_ECOSYSTEM:
-                        # CƠ CHẾ HOÁN ĐỔI CHO LEADER: Nếu mã mới có AI Score vượt trội mã đang nắm giữ cùng nhóm (ngưỡng tối thiểu +0.03)
-                        LEADER_MIN_AI_MARGIN = 0.03
+                    if (sec_in_held + sec_in_selected) >= MAX_PER_SECTOR or (eco_in_held + eco_in_selected) >= MAX_PER_ECOSYSTEM:
+                        continue
+
+                    # Chặn mua 2 mã cùng ngành/HST trong cùng 1 phiên (giữ trọn 20% NAV cho mã dẫn dắt số 1)
+                    if sec_in_selected >= 1 or eco_in_selected >= 1:
+                        record(date, cand['ticker'], 'selection', 'same_day_sector_cap')
+                        continue
+
+                    is_leader_upgrade = False
+                    rebalance_targets = []
+                    if sec_in_held >= 1 or eco_in_held >= 1:
                         held_siblings = [
-                            h for h in held 
-                            if (SECTOR_MAP.get(h, 'OTHER') == sec or ECOSYSTEM_MAP.get(h, h) == eco) 
-                            and h not in [s[0] for s in pending_sells]
+                            h for h in active_held_for_cap
+                            if (SECTOR_MAP.get(h, 'OTHER') == sec or ECOSYSTEM_MAP.get(h, h) == eco)
                         ]
+                        max_sibling_score = max([held[h].get('score', 0.55) for h in held_siblings], default=0.0)
+                        if cand['score'] < max_sibling_score + LEADER_MIN_AI_MARGIN:
+                            record(date, cand['ticker'], 'selection', 'sector_held_not_leader_upgrade')
+                            continue
                         full_size_siblings = [h for h in held_siblings if not held[h].get('is_split_size', False)]
-                        max_sibling_score = max([held[h].get('score', 0.55) for h in full_size_siblings], default=0.0)
-                        
-                        # Không rebalance nếu cùng nhóm đã có mã trong selected_buys hôm nay
-                        has_sibling_in_selected = any(b.get('sector') == sec or b.get('ecosystem') == eco for b in selected_buys)
-                        is_leader_upgrade = (len(full_size_siblings) > 0) and (not has_sibling_in_selected) and (cand['score'] >= max_sibling_score + LEADER_MIN_AI_MARGIN)
-                        
+                        is_leader_upgrade = True
+                        rebalance_targets = list(full_size_siblings)
+
+                    if rem_slots < 1.0 - 1e-9:
+                        cand['is_split_size'] = True
+                        cand['is_leader_upgrade'] = False
+                        cand['rebalance_targets'] = []
+                        slot_cost = 0.5
+                    else:
+                        cand['is_split_size'] = False
                         cand['is_leader_upgrade'] = is_leader_upgrade
-                        cand['rebalance_targets'] = list(full_size_siblings) if is_leader_upgrade else []
-                        
-                        if is_leader_upgrade:
-                            cand['is_split_size'] = False
-                        else:
-                            is_split = (sec_in_held + sec_in_selected >= 1) or (eco_in_held + eco_in_selected >= 1)
-                            cand['is_split_size'] = is_split
-                            if is_split:
-                                for prev_b in selected_buys:
-                                    if prev_b.get('sector') == sec or prev_b.get('ecosystem') == eco:
-                                        prev_b['is_split_size'] = True
-                        selected_buys.append(cand)
-                        record(date, cand['ticker'], 'selection', 'queued')
-                    # Nếu ngành hoặc hệ sinh thái đã đủ trần, nhường slot cho ngành/hệ sinh thái khác
+                        cand['rebalance_targets'] = rebalance_targets
+                        slot_cost = 1.0
+
+                    selected_buys.append(cand)
+                    slots_selected += slot_cost
+                    record(date, cand['ticker'], 'selection', 'queued_leader_upgrade' if cand['is_leader_upgrade'] else 'queued')
                 
                 pending_buys = selected_buys
 
@@ -1653,7 +1692,7 @@ def main():
     print(f"   • Solution 2: Rolling Percentile Dynamic AI (Top 20% / 120 bars): {'BẬT' if ENABLE_DYNAMIC_PERCENTILE_AI else 'TẮT (Cố định 0.60)'}")
     print(f"   • Solution 3: Asymmetric Exit Rules (2 nến MA20 + 2.5x ATR Trailing): {'BẬT' if ENABLE_ASYMMETRIC_ATR_EXIT else 'TẮT'}")
     print(f"   • Solution 4: Index MA20 Slope & 1.2x Breakout Volume: {'BẬT' if ENABLE_MA20_SLOPE_FILTER or get_policy(ENTRY_MODE).index_slopes else 'TẮT (Dùng chuẩn 1.2x Breakout không trễ)'}")
-    print(f"   • Solution 5: Split-Size & Leader Rebalance (Tối đa {MAX_PER_SECTOR} mã/ngành, {MAX_PER_ECOSYSTEM} mã/HST | Hoán đổi 20% NAV cho Leader)")
+    print(f"   • Solution 5: Leader-Only 2nd Slot & Weighted Split-Size (Mặc định 1 mã/ngành, mở trần {MAX_PER_SECTOR} khi Leader +0.03 AI | Đếm 0.5 slot)")
     print(f"   • Solution 6: Sắp xếp ưu tiên lệnh mua: Động lượng (AI Score -> Breakout% -> Ret20)")
     print(f"   • Solution 7: Anti-Chase Filter (Chặn mua đuổi > MA50*1.30): {'BẬT' if ENABLE_ANTI_CHASE_FILTER else 'TẮT'}")
     print(f"   • Solution 8: Macro Synchronization & Intraday Hard Stop-Loss (Index > MA100 | Cắt lỗ động max({HARD_STOPLOSS_FLOOR*100:.1f}%, -{ATR_STOPLOSS_MULTIPLIER}x ATR)): BẬT")
@@ -1904,7 +1943,8 @@ def main():
         msg += "\n"
 
     # Báo cáo chi tiết danh mục đang nắm giữ
-    msg += f"💼 <b>DANH MỤC HIỆN TẠI ({len(current_held)}/5 vị thế):</b>\n"
+    used_slots_now = sum(0.5 if pos.get('is_split_size', False) else 1.0 for pos in current_held.values())
+    msg += f"💼 <b>DANH MỤC HIỆN TẠI ({len(current_held)} mã | {used_slots_now:g}/5 slot):</b>\n"
     if current_held:
         for ticker, pos in current_held.items():
             curr_p = stocks_close.iloc[-1][ticker] if ticker in stocks_close.columns and pd.notna(stocks_close.iloc[-1][ticker]) else pos.get('last_price', pos['buy_price'])
