@@ -1,5 +1,5 @@
 {
-  "created_utc": "2026-12-09T03:46:59.081376+00:00",
+  "created_utc": "2026-12-10T02:57:21.084569+00:00",
   "entry_mode": "profit_guard",
   "entry_policy": {
     "name": "profit_guard",
@@ -36,13 +36,13 @@
     "vn30_universe.py": "d4b2769f4b307bf465c68b52ce4b9e0d2cefafb048db1354f2dd66f9dd019e6f"
   },
   "input_frames_sha256": {
-    "market": "506cfd369d136903ffcf2e2e1fd2d6a53e0fdb51a3863cb745c55c155e84ed62",
-    "open": "b39d480916478f42dc9446b0703f4446de6d51353ef43beb87aa5f2a86ddd6b0",
-    "high": "cf6b73ce58690dbf0420099dba27137783517f58d68d871ca38ad4cb2956e62f",
-    "low": "d1f372ac398aa8e350b2ca615b665e38ecc8c2ade94975818da0c3cba84a7409",
-    "close": "0bb6a7ad16691e125b0ce8c75e796864a014427dbfcc83147d7714e430ab954a",
-    "volume": "eb9da02593fa0106208a81173a5f8bc10ec6cc6d3742960d549709195f110a82",
-    "ai_scores": "6bd6dea60948edfef313f1b63a29db3053e14b0320436ff25100bb7f8c291568"
+    "market": "ad7d36ec00725b05938744f221567403a7692b09da71a6d5cc5b027ddce52d1b",
+    "open": "7e159d9fca2544d9d16cd310171ee72cb8467d3471f608d8267f46308c3c9726",
+    "high": "0357252ae3ab40b9e43d32dc3087d35f248b9ca0d52df4adadbb4fc550af89e6",
+    "low": "04dbe89f35ee127ff0fb44266bf13fe8ff74838264b3e3359434bcea3ec4531e",
+    "close": "13b049da6f19d57dae5cba11e851a4a60a0cc2184c55ffabfadb063e1a2f33ad",
+    "volume": "2941741f16caea90dc72812b82fd72d148f0b96768b6a987955eb3e91d492df0",
+    "ai_scores": "c868ef274f6bf1da27a4073c4f35630bdad2682c738ef74157537317d45b28a4"
   },
   "versions": {
     "python": "3.11.18",

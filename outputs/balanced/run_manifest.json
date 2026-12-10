@@ -1,5 +1,5 @@
 {
-  "created_utc": "2026-12-09T03:44:52.705646+00:00",
+  "created_utc": "2026-12-10T02:55:38.541337+00:00",
   "entry_mode": "balanced",
   "entry_policy": {
     "name": "balanced",
@@ -36,13 +36,13 @@
     "vn30_universe.py": "d4b2769f4b307bf465c68b52ce4b9e0d2cefafb048db1354f2dd66f9dd019e6f"
   },
   "input_frames_sha256": {
-    "market": "506cfd369d136903ffcf2e2e1fd2d6a53e0fdb51a3863cb745c55c155e84ed62",
-    "open": "b6daa15a717e4baa0f6a255c1a5da410a9f87b20bf7cfbf9ba1c2ad5493114ab",
-    "high": "dfc0c35cde43b28ae51fc29f1b6c3257f6a29f06b85306078fee270528df9d20",
-    "low": "7e9af3b00a3cd5e441c66acb96360afd2b0daf02fc87e2e9473391d937187ab9",
-    "close": "7fcdfc7af134e07d05cd012406cb38f959e27637a349320b3e9de6edd1ca123c",
-    "volume": "0a9a6b9c569ff559c97d5a443cb78caa34997a485a8b8bed54f6f38f96165475",
-    "ai_scores": "d84f12816e5d1686cceac8c6692b9c9e217ed0e974bb2b970bc4ec567f143fae"
+    "market": "ad7d36ec00725b05938744f221567403a7692b09da71a6d5cc5b027ddce52d1b",
+    "open": "7e159d9fca2544d9d16cd310171ee72cb8467d3471f608d8267f46308c3c9726",
+    "high": "0357252ae3ab40b9e43d32dc3087d35f248b9ca0d52df4adadbb4fc550af89e6",
+    "low": "04dbe89f35ee127ff0fb44266bf13fe8ff74838264b3e3359434bcea3ec4531e",
+    "close": "13b049da6f19d57dae5cba11e851a4a60a0cc2184c55ffabfadb063e1a2f33ad",
+    "volume": "2941741f16caea90dc72812b82fd72d148f0b96768b6a987955eb3e91d492df0",
+    "ai_scores": "c868ef274f6bf1da27a4073c4f35630bdad2682c738ef74157537317d45b28a4"
   },
   "versions": {
     "python": "3.11.18",
