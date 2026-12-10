@@ -1,5 +1,5 @@
 {
-  "created_utc": "2026-12-10T02:55:38.541337+00:00",
+  "created_utc": "2026-12-10T04:16:29.525913+00:00",
   "entry_mode": "balanced",
   "entry_policy": {
     "name": "balanced",
@@ -31,18 +31,18 @@
     "models/xgboost_model_2025.json": "c3fe37070c453c43a5618b4eb30251759e12a9a72e1ce5ce0fa8e1a6941c2c3e",
     "models/xgboost_model_2026.json": "8c0431297b9d32b46649705102034aca7fe5484bf042482f488c7ea6b276b994",
     "models/xgboost_ultimate.json": "8c0431297b9d32b46649705102034aca7fe5484bf042482f488c7ea6b276b994",
-    "quant_bot.py": "504e73671ce110218cee14fc5d0f145daf2fbf1a8b73dc2d23752c11913f26bf",
+    "quant_bot.py": "795640d4cc8a6d3507108e1efe019fbd6267f79789b2a80b2b91709d252318df",
     "run_audit.py": "8da3237ef853448f6328998b9815f8f4eb2bff59df8be8c41e72151fe56e8c23",
-    "vn30_universe.py": "d4b2769f4b307bf465c68b52ce4b9e0d2cefafb048db1354f2dd66f9dd019e6f"
+    "vn30_universe.py": "1b4a10ce90edbec98b01eac5567ad56f83fdc6d3a7f807d2b94e269a2183fae0"
   },
   "input_frames_sha256": {
     "market": "ad7d36ec00725b05938744f221567403a7692b09da71a6d5cc5b027ddce52d1b",
-    "open": "7e159d9fca2544d9d16cd310171ee72cb8467d3471f608d8267f46308c3c9726",
-    "high": "0357252ae3ab40b9e43d32dc3087d35f248b9ca0d52df4adadbb4fc550af89e6",
-    "low": "04dbe89f35ee127ff0fb44266bf13fe8ff74838264b3e3359434bcea3ec4531e",
-    "close": "13b049da6f19d57dae5cba11e851a4a60a0cc2184c55ffabfadb063e1a2f33ad",
-    "volume": "2941741f16caea90dc72812b82fd72d148f0b96768b6a987955eb3e91d492df0",
-    "ai_scores": "c868ef274f6bf1da27a4073c4f35630bdad2682c738ef74157537317d45b28a4"
+    "open": "052cc7f85cc3306369837b1a3ec260fd337e26c26d0f19b0470276d97f3e17f9",
+    "high": "9a19e07d4e7e1ffd7fc080faca0e697b7a484cd5195cc97febe0c7a25223a1b6",
+    "low": "174a70545f0e6e987765e198990fca0370494290706a0ec13e1c08dda2d509a8",
+    "close": "03e5ce7096a4ffc75655cc9487c48714093755eb156e5e3fd9df722300f59727",
+    "volume": "edf04ca9f81ee47525a167bf88db1d07ffc131712350e71abdd3a0a3c59a3e96",
+    "ai_scores": "9356c04122b7b418e5a494462b3ab50e330efd4b048134abdf9fd429c4663b91"
   },
   "versions": {
     "python": "3.11.18",
@@ -84,6 +84,7 @@
     "KDH",
     "LPB",
     "MBB",
+    "MCH",
     "MSN",
     "MWG",
     "NT2",
@@ -110,6 +111,7 @@
     "STB",
     "TCB",
     "TCH",
+    "TCX",
     "TPB",
     "VCB",
     "VHM",
@@ -118,6 +120,7 @@
     "VJC",
     "VNM",
     "VPB",
+    "VPL",
     "VRE",
     "VSH"
   ],
