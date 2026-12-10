@@ -62,11 +62,11 @@ except ImportError:
         'ACB', 'BCM', 'BID', 'BVH', 'CII', 'CSM', 'CTD', 'CTG', 'DCM', 'DGC', 
         'DIG', 'DPM', 'DRC', 'DXG', 'EIB', 'FLC', 'FPT', 'GAS', 'GMD', 'GVR', 
         'HAG', 'HCM', 'HDB', 'HHS', 'HNG', 'HPG', 'HSG', 'HVG', 'HVN', 'IJC', 
-        'ITA', 'KBC', 'KDC', 'KDH', 'LPB', 'MBB', 'MSB', 'MSN', 'MWG', 'NKG', 
+        'ITA', 'KBC', 'KDC', 'KDH', 'LPB', 'MBB', 'MCH', 'MSB', 'MSN', 'MWG', 'NKG', 
         'NT2', 'NTL', 'NVL', 'OCB', 'OGC', 'PDR', 'PET', 'PGD', 'PLX', 'PNJ', 'POW', 
         'PPC', 'PVD', 'PVF', 'PVT', 'QCG', 'REE', 'ROS', 'SAB', 'SBT', 'SHB', 'SJS', 'SSB', 
-        'SSI', 'STB', 'TCB', 'TPB', 'VCB', 'VCI', 'VHM', 'VIB', 'VIC', 'VJC', 
-        'VND', 'VNM', 'VPB', 'VRE', 'VSH'
+        'SSI', 'STB', 'TCB', 'TCX', 'TPB', 'VCB', 'VCI', 'VHM', 'VIB', 'VIC', 'VJC', 
+        'VND', 'VNM', 'VPB', 'VPL', 'VRE', 'VSH'
     ]
 
 DATA_DIR = "data"

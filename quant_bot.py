@@ -42,19 +42,19 @@ SECTOR_MAP = {
     'MSB': 'BANK', 'OCB': 'BANK', 'PVF': 'BANK',
     
     # 2. Bất động sản, Xây dựng & Hạ tầng (Real Estate & Construction)
-    'VIC': 'REAL_ESTATE', 'VHM': 'REAL_ESTATE', 'VRE': 'REAL_ESTATE', 
+    'VIC': 'REAL_ESTATE', 'VHM': 'REAL_ESTATE', 'VRE': 'REAL_ESTATE', 'VPL': 'REAL_ESTATE',
     'NVL': 'REAL_ESTATE', 'KDH': 'REAL_ESTATE', 'PDR': 'REAL_ESTATE', 
     'BCM': 'REAL_ESTATE', 'KBC': 'REAL_ESTATE', 'CII': 'REAL_ESTATE', 
     'CTD': 'REAL_ESTATE', 'ROS': 'REAL_ESTATE', 'FLC': 'REAL_ESTATE',
     'ITA': 'REAL_ESTATE', 'IJC': 'REAL_ESTATE', 'HHS': 'REAL_ESTATE',
     'SJS': 'REAL_ESTATE', 'DIG': 'REAL_ESTATE', 'DXG': 'REAL_ESTATE',
-    'OGC': 'REAL_ESTATE', 'NTL': 'REAL_ESTATE', 'QCG': 'REAL_ESTATE',
+    'OGC': 'REAL_ESTATE', 'NTL': 'REAL_ESTATE', 'QCG': 'REAL_ESTATE', 'TCH': 'REAL_ESTATE',
     
     # 3. Thép & Kim loại (Steel & Materials)
     'HPG': 'STEEL', 'HSG': 'STEEL', 'NKG': 'STEEL',
     
     # 4. Chứng khoán (Brokerage)
-    'SSI': 'SECURITIES', 'HCM': 'SECURITIES', 'VND': 'SECURITIES', 'VCI': 'SECURITIES',
+    'SSI': 'SECURITIES', 'HCM': 'SECURITIES', 'VND': 'SECURITIES', 'VCI': 'SECURITIES', 'TCX': 'SECURITIES',
     
     # 5. Dầu khí, Năng lượng & Tiện ích (Energy & Utilities)
     'GAS': 'ENERGY', 'PLX': 'ENERGY', 'POW': 'ENERGY', 'PVD': 'ENERGY', 
@@ -62,7 +62,7 @@ SECTOR_MAP = {
     'VSH': 'ENERGY', 'PGD': 'ENERGY',
     
     # 6. Bán lẻ & Tiêu dùng (Retail & Consumer)
-    'MWG': 'CONSUMER', 'MSN': 'CONSUMER', 'SAB': 'CONSUMER', 'VNM': 'CONSUMER', 
+    'MWG': 'CONSUMER', 'MSN': 'CONSUMER', 'MCH': 'CONSUMER', 'SAB': 'CONSUMER', 'VNM': 'CONSUMER', 
     'PNJ': 'CONSUMER', 'KDC': 'CONSUMER', 'SBT': 'CONSUMER', 'PET': 'CONSUMER',
     
     # 7. Công nghệ & Viễn thông (Technology)
@@ -89,13 +89,13 @@ SECTOR_MAP = {
 # ==========================================
 ECOSYSTEM_MAP = {
     # 1. Họ Vingroup
-    'VIC': 'VINGROUP', 'VHM': 'VINGROUP', 'VRE': 'VINGROUP',
+    'VIC': 'VINGROUP', 'VHM': 'VINGROUP', 'VRE': 'VINGROUP', 'VPL': 'VINGROUP',
     
     # 2. Họ Dầu khí / Năng lượng Petrovietnam (PVN)
     'GAS': 'PVN', 'PVD': 'PVN', 'PVT': 'PVN', 'POW': 'PVN', 'PLX': 'PVN', 'NT2': 'PVN', 'PPC': 'PVN', 'PGD': 'PVN',
     
     # 3. Họ Masan
-    'MSN': 'MASAN',
+    'MSN': 'MASAN', 'MCH': 'MASAN',
     
     # 4. Họ Tập đoàn Hóa chất / Cao su Việt Nam (Vinachem / VRG)
     'GVR': 'VRG', 'DPM': 'VRG', 'DCM': 'VRG', 'DRC': 'VRG', 'CSM': 'VRG',
@@ -114,6 +114,9 @@ ECOSYSTEM_MAP = {
     
     # 9. Họ FLC
     'FLC': 'FLC_GROUP', 'ROS': 'FLC_GROUP',
+
+    # 10. Họ Techcombank
+    'TCB': 'TECHCOM', 'TCX': 'TECHCOM',
 }
 
 BACKTEST_START_DATE = os.environ.get('BACKTEST_START_DATE', '2022-01-01')

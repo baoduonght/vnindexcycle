@@ -356,14 +356,27 @@ VN30_TIMELINE = [
 
     # -------------------------------------------------------------
     # 21. KỲ 1/2026 (Hiệu lực: 02/02/2026 đến 02/08/2026)
-    # Rổ VN30 bán niên đầu 2026 (duy trì danh mục chuẩn từ HOSE)
+    # HOSE thêm VPL (Vinpearl); loại BCM (Becamex IDC - không đủ tiêu chí thanh khoản)
     # -------------------------------------------------------------
     (
         "2026-02-02", "2026-08-02",
         [
-            "ACB", "BCM", "BID", "CTG", "DGC", "FPT", "GAS", "GVR", "HDB", "HPG",
-            "LPB", "MBB", "MSN", "MWG", "PLX", "SAB", "SHB", "SSB", "SSI", "STB",
-            "TCB", "TPB", "VCB", "VHM", "VIB", "VIC", "VJC", "VNM", "VPB", "VRE"
+            "ACB", "BID", "CTG", "DGC", "FPT", "GAS", "GVR", "HDB", "HPG", "LPB",
+            "MBB", "MSN", "MWG", "PLX", "SAB", "SHB", "SSB", "SSI", "STB", "TCB",
+            "TPB", "VCB", "VHM", "VIB", "VIC", "VJC", "VNM", "VPB", "VPL", "VRE"
+        ]
+    ),
+
+    # -------------------------------------------------------------
+    # 22. KỲ 2/2026 (Hiệu lực: 03/08/2026 đến 31/01/2027)
+    # HOSE thêm MCH (Masan Consumer), TCX (Chứng khoán Kỹ Thương - TCBS); loại PLX, TPB
+    # -------------------------------------------------------------
+    (
+        "2026-08-03", "2027-01-31",
+        [
+            "ACB", "BID", "CTG", "DGC", "FPT", "GAS", "GVR", "HDB", "HPG", "LPB",
+            "MBB", "MCH", "MSN", "MWG", "SAB", "SHB", "SSB", "SSI", "STB", "TCB",
+            "TCX", "VCB", "VHM", "VIB", "VIC", "VJC", "VNM", "VPB", "VPL", "VRE"
         ]
     ),
 ]
@@ -514,6 +527,9 @@ def refresh_current_vn30(force=False):
 # HÀM CHÍNH: LẤY DANH MỤC VN30 THEO NGÀY
 # =============================================================================
 
+_WARNED_STALE_TIMELINE = False
+
+
 def get_vn30_constituents(date_str, use_live=False):
     """
     Trả về danh sách chính xác 30 mã cổ phiếu VN30 tại thời điểm date_str.
@@ -545,6 +561,13 @@ def get_vn30_constituents(date_str, use_live=False):
     # Fallback: trước 2014 → kỳ đầu; sau mọi kỳ → kỳ mới nhất
     if date_str < VN30_TIMELINE[0][0]:
         return VN30_TIMELINE[0][2]
+    global _WARNED_STALE_TIMELINE
+    if not _WARNED_STALE_TIMELINE and date_str > VN30_TIMELINE[-1][1]:
+        _WARNED_STALE_TIMELINE = True
+        logger.warning(
+            f"[VN30] Ngày {date_str} vượt quá kỳ tĩnh cuối cùng ({VN30_TIMELINE[-1][1]}); "
+            "đang tạm dùng rổ gần nhất. Hãy cập nhật VN30_TIMELINE!"
+        )
     return VN30_TIMELINE[-1][2]
 
 

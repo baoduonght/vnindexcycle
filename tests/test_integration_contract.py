@@ -163,6 +163,23 @@ class BotIntegrationContractTests(unittest.TestCase):
         self.assertIn("same_day_sector_cap", strings)
         self.assertIn("sector_held_not_leader_upgrade", strings)
 
+    def test_vn30_timeline_periods_have_30_unique_mapped_tickers(self):
+        import vn30_universe
+
+        self.assertGreaterEqual(vn30_universe.VN30_TIMELINE[-1][1], "2027-01-31")
+        for start_d, end_d, basket in vn30_universe.VN30_TIMELINE:
+            self.assertLessEqual(start_d, end_d, f"{start_d}..{end_d}")
+            self.assertEqual(len(basket), 30, f"{start_d}..{end_d}")
+            self.assertEqual(len(set(basket)), 30, f"{start_d}..{end_d}")
+        sector_assign = next(
+            node for node in self.tree.body
+            if isinstance(node, ast.Assign)
+            and any(isinstance(t, ast.Name) and t.id == "SECTOR_MAP" for t in node.targets)
+        )
+        sector_map = ast.literal_eval(sector_assign.value)
+        missing = sorted(set(vn30_universe.ALL_HISTORICAL_VN30_TICKERS) - set(sector_map))
+        self.assertEqual(missing, [])
+
 
 class ComparisonAccountingTests(unittest.TestCase):
     def setUp(self):
