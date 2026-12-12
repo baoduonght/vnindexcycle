@@ -1,5 +1,5 @@
 {
-  "created_utc": "2026-12-11T01:58:17.931044+00:00",
+  "created_utc": "2026-12-12T01:55:13.169111+00:00",
   "entry_mode": "profit_guard",
   "entry_policy": {
     "name": "profit_guard",
@@ -23,7 +23,7 @@
     "atr_multiple": 2.5
   },
   "sha256": {
-    "data/markets_database10years.csv": "b53ca1ceea0db557bbd750b1f1fafb2a8965bde73a149e99d3ea649ceaf7ae98",
+    "data/markets_database10years.csv": "48f232924dbbda8df505775e306aba6ea8f6d230d3425d61d3a315cdecf62133",
     "execution_policy.py": "0e049b475a657cc893269816888978538a676984182dbf81142a9bc737acfe9f",
     "models/xgboost_model_2022.json": "2305dead90c06540d4f5474f8c7a4127b08b85e10114dbdfe8a257908d6e18dc",
     "models/xgboost_model_2023.json": "47b3849010611e09fd2d5a8762d35efbc8543743564ff2a0552350d31888f8ba",
@@ -36,13 +36,13 @@
     "vn30_universe.py": "1b4a10ce90edbec98b01eac5567ad56f83fdc6d3a7f807d2b94e269a2183fae0"
   },
   "input_frames_sha256": {
-    "market": "5d6a4f150936f5ff4775564d3188a7f89807954d1d3cb8e8005ed93bfb94b157",
-    "open": "afe10f3059d8129193f42534d25b74ba6057a721acf1b4d5075cdf4e31e23ca1",
-    "high": "e113ff98a002a401b8844e672d28fc3e2f8b6b97c38953bf5108ced46bfc0a78",
-    "low": "35b9e42c776942328b36a5bcd216adb0233510edac8830f3ae77c2c713c60717",
-    "close": "04c29eab9d74cdf7e4b3157046cb5801562401345877b8c82f2e35eccf7a6d5d",
-    "volume": "3d74f46f619b4756e6e1a5a0ac16c334f75b7f344a0aeb67f4e227751b4d0959",
-    "ai_scores": "287b689dc1a1265fef14adc5621b5cf5f5d391be3a58486674fbe91b69145be3"
+    "market": "af921aca8edb83db37dca6e5f02f32eca92c9c4317a60eaef7c680f160885b8b",
+    "open": "9f3ce4ee9eac3c9d1ae8884d686d8666e8e2628d534c78b2ac5318a02c4482a6",
+    "high": "503531a4d51cf3e6819e020fa5e2d3815a0db3fcb971cf35f8e3cd40784a3b52",
+    "low": "fee05fff2da3b4476219756c0adf46564562f44bd4aff13e26a47a7603c77fc4",
+    "close": "64603b5e630f94d79550261983be64c976136164ac944c1fb332090c4ac5fb12",
+    "volume": "244bae18600d9b178aec0b442b84999b0fa2edc31df9eb94a63e7926bc008868",
+    "ai_scores": "e794e039f0a13b61901397ed8aeabb0b41591f487cc23d912e654b1428d9b5e4"
   },
   "versions": {
     "python": "3.11.18",
