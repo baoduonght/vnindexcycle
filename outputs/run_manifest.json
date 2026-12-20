@@ -1,5 +1,5 @@
 {
-  "created_utc": "2026-12-18T15:20:00.033552+00:00",
+  "created_utc": "2026-12-20T14:01:50.079591+00:00",
   "entry_mode": "profit_guard",
   "entry_policy": {
     "name": "profit_guard",
@@ -23,7 +23,7 @@
     "atr_multiple": 2.5
   },
   "sha256": {
-    "data/markets_database10years.csv": "1fd53def0afc25a184decd9108bad4e320d5986300236bbe0effba0391afca12",
+    "data/markets_database10years.csv": "0dc9d488a348b618f1054d0fa81a8eb9d272b9ebeff53e14a775ced365796ca7",
     "execution_policy.py": "0e049b475a657cc893269816888978538a676984182dbf81142a9bc737acfe9f",
     "models/xgboost_model_2022.json": "2305dead90c06540d4f5474f8c7a4127b08b85e10114dbdfe8a257908d6e18dc",
     "models/xgboost_model_2023.json": "47b3849010611e09fd2d5a8762d35efbc8543743564ff2a0552350d31888f8ba",
