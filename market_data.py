@@ -2,7 +2,6 @@
 from functools import lru_cache
 import logging
 from pathlib import Path
-import time
 
 import numpy as np
 import pandas as pd
@@ -12,6 +11,7 @@ from execution_policy import valid_bar, valid_prices
 
 MARKET_TZ = 'Asia/Ho_Chi_Minh'
 BAR_COLUMNS = ['Date', 'Open', 'High', 'Low', 'Close', 'Volume']
+INDEX_SYMBOLS = {'VNINDEX', 'VN30', 'VN100', 'VNXALL', 'HNX', 'HNX30', 'UPCOM'}
 HTTP_HEADERS = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'}
 LOG = logging.getLogger(__name__)
 MIN_BREADTH_MEMBERS = 15  # Require at least half the point-in-time VN30 basket.
@@ -68,21 +68,30 @@ def require_real_ohlcv(frame, symbol):
         raise ValueError(f'{symbol}: real OHLCV required for signals and training')
 
 
-def _real_bars(frame, source):
+def _real_bars(frame, source, *, start_date=None):
     if 'Data_Quality' in frame:
         require_real_ohlcv(frame, source)
     bars = frame[BAR_COLUMNS].copy()
     bars['Date'] = session_dates(bars['Date'])
+    if start_date is not None:
+        # Some providers ignore the requested lower bound. Parse every date
+        # first so an unparseable row cannot escape the in-window checks.
+        bars = bars.loc[bars['Date'] >= pd.Timestamp(start_date)].copy()
     for column in BAR_COLUMNS[1:]:
         if any(isinstance(value, (bool, np.bool_)) for value in bars[column]):
             raise ValueError(f'{source}: boolean {column}')
         bars[column] = pd.to_numeric(bars[column], errors='coerce')
-    if (bars.isna().any().any() or not np.isfinite(bars['Volume']).all()
-            or (bars['Volume'] < 0).any()
-            or not all(valid_bar(*row) for row in zip(bars.Open, bars.High, bars.Low, bars.Close))):
-        raise ValueError(f'{source}: invalid OHLCV data')
-    if bars['Date'].duplicated().any():
-        raise ValueError(f'{source}: duplicate trading date')
+        if source == 'KBS' and column != 'Volume':
+            # KBS equity prices are in VND; the ledger uses thousand VND.
+            bars[column] = bars[column] / 1000
+    for stamp, opening, high, low, close, volume in bars.itertuples(index=False, name=None):
+        if (not valid_bar(opening, high, low, close) or pd.isna(volume)
+                or not np.isfinite(volume) or volume < 0):
+            raise ValueError(f'{source}: invalid OHLCV data on {stamp.date()}: '
+                             f'O={opening} H={high} L={low} C={close} V={volume}')
+    duplicate = bars['Date'].duplicated()
+    if duplicate.any():
+        raise ValueError(f"{source}: duplicate trading date {bars.loc[duplicate, 'Date'].iloc[0].date()}")
     bars = bars.sort_values('Date')
     if len(bars) <= 50:
         raise ValueError(f'{source}: insufficient OHLCV history')
@@ -101,23 +110,38 @@ def read_local_ohlcv(symbol):
         raise ValueError(f'Invalid local OHLCV {path}: {exc}') from exc
 
 
-def ohlcv_sources(symbol):
-    indices = {'VNINDEX', 'VN30', 'VN100', 'VNXALL', 'HNX', 'HNX30', 'UPCOM'}
-    kind = 'index' if symbol.upper() in indices else 'stock'
-    start = int(pd.Timestamp('2012-01-01', tz=MARKET_TZ).timestamp())
-    window = f'from={start}&to={int(time.time())}'
-    yield 'DNSE_ENTRADE', (f'https://services.entrade.com.vn/chart-api/v2/ohlcs/{kind}'
-                           f'?{window}&symbol={symbol}&resolution=1D')
-    yield 'VNDIRECT', (f'https://dchart-api.vndirect.com.vn/dchart/history'
+def ohlcv_sources(symbol, *, start_date=None):
+    kind = 'index' if symbol.upper() in INDEX_SYMBOLS else 'stock'
+    start = pd.Timestamp(start_date or '2012-01-01', tz=MARKET_TZ)
+    now = pd.Timestamp.now(tz=MARKET_TZ)
+    window = f'from={int(start.timestamp())}&to={int(now.timestamp())}'
+    dnse = ('DNSE_ENTRADE', f'https://services.entrade.com.vn/chart-api/v2/ohlcs/{kind}'
+                            f'?{window}&symbol={symbol}&resolution=1D')
+    vnd = ('VNDIRECT', f'https://dchart-api.vndirect.com.vn/dchart/history'
                        f'?resolution=D&symbol={symbol}&{window}')
+    # Prefer VNDirect's more complete recent calendar for signals. Training
+    # still asks for the full history from 2012, which DNSE covers further back.
+    yield from ((vnd, dnse) if start_date is not None else (dnse, vnd))
+    if kind == 'stock':
+        yield 'KBS', (f'https://kbbuddywts.kbsec.com.vn/iis-server/investment/stocks/{symbol}/data_day'
+                      f'?sdate={start:%d-%m-%Y}&edate={now:%d-%m-%Y}')
     yield 'TCBS', (f'https://apipubaws.tcbs.com.vn/stock-insight/v1/stock/bars-long-term'
                    f'?ticker={symbol}&type={kind}&resolution=D&{window}')
 
 
-def decode_ohlcv(data, source):
+def decode_ohlcv(data, source, *, symbol=None, start_date=None):
     if not isinstance(data, dict):
         raise ValueError(f'{source}: expected an OHLCV response object')
-    if source == 'TCBS':
+    if source == 'KBS':
+        if not symbol or symbol.upper() in INDEX_SYMBOLS or data.get('symbol') != symbol:
+            raise ValueError('KBS: expected the requested equity symbol')
+        records = data.get('data_day')
+        if not isinstance(records, list) or not all(isinstance(row, dict) for row in records):
+            raise ValueError('KBS: expected a list of daily bars')
+        frame = pd.DataFrame(records).rename(columns=dict(zip('tohlcv', BAR_COLUMNS)))
+        if not set(BAR_COLUMNS).issubset(frame.columns):
+            raise ValueError('KBS: incomplete daily bar')
+    elif source == 'TCBS':
         records = data.get('data')
         if not isinstance(records, list) or not all(isinstance(row, dict) for row in records):
             raise ValueError('TCBS: expected a list of bars')
@@ -130,7 +154,7 @@ def decode_ohlcv(data, source):
             raise ValueError(f'{source}: expected OHLCV arrays')
         frame = pd.DataFrame({'Date': data['t'], 'Open': data['o'], 'High': data['h'],
                               'Low': data['l'], 'Close': data['c'], 'Volume': data['v']})
-    return _real_bars(frame, source)
+    return _real_bars(frame, source, start_date=start_date)
 
 
 @lru_cache(maxsize=1)
@@ -139,7 +163,7 @@ def _tradingview():
     return TvDatafeed(), Interval.in_daily
 
 
-def fallback_ohlcv(symbol, n_bars):
+def fallback_ohlcv(symbol, n_bars, *, start_date=None):
     """TradingView is the last real source. Never invent OHLC from a macro Close."""
     try:
         tv, daily = _tradingview()
@@ -147,7 +171,7 @@ def fallback_ohlcv(symbol, n_bars):
         if frame is None or frame.empty:
             raise ValueError('no bars returned')
         frame = frame.reset_index().rename(columns=str.title).rename(columns={'Datetime': 'Date'})
-        return _real_bars(frame, 'TRADINGVIEW')
+        return _real_bars(frame, 'TRADINGVIEW', start_date=start_date)
     except Exception as exc:
         LOG.warning('TradingView unavailable for %s: %s', symbol, exc)
         return None

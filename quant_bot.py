@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 from market_data import (HTTP_HEADERS, MIN_BREADTH_MEMBERS, breadth_above_ma50, decode_ohlcv, fallback_ohlcv,
                          ohlcv_sources, read_local_ohlcv, require_real_ohlcv)
+from ohlcv_quality import require_index_coverage
 from execution_policy import (get_policy, signal_rejection, open_rejection, profit_floor_price,
                               stop_fraction, stop_fill_price, opening_sell_price,
                               LEADER_SALE, merge_pending_sells, plan_priority_exit,
@@ -227,16 +228,26 @@ def fetch_ticker_data(symbol, n_bars=4500):
     if QUANT_OFFLINE:
         return None
 
-    for source, url in ohlcv_sources(symbol):
+    # One calendar year of warmup, as in validate_strategy.yml. This is an
+    # explicit signal window; training still requests history from 2012.
+    start = (pd.Timestamp(BACKTEST_START_DATE) - pd.DateOffset(years=1)).date().isoformat()
+
+    def checked(bars):
+        if symbol == 'VNINDEX' and bars is not None:
+            prior = int((bars['Date'] < BACKTEST_START_DATE).sum())
+            require_index_coverage(prior, len(bars) - prior, BACKTEST_START_DATE)
+        return bars
+
+    for source, url in ohlcv_sources(symbol, start_date=start):
         try:
             response = requests.get(url, headers=HTTP_HEADERS, timeout=6)
             if response.status_code != 200:
                 logging.warning('%s: %s HTTP %s', symbol, source, response.status_code)
                 continue
-            return decode_ohlcv(response.json(), source)
+            return checked(decode_ohlcv(response.json(), source, symbol=symbol, start_date=start))
         except (requests.RequestException, KeyError, ValueError, TypeError, OverflowError) as exc:
             logging.warning('Cannot load %s from %s: %s', symbol, source, exc)
-    return fallback_ohlcv(symbol, n_bars)
+    return checked(fallback_ohlcv(symbol, n_bars, start_date=start))
 
 
 # ==========================================
@@ -1249,6 +1260,8 @@ def prepare_inputs():
     print("1. Đang tải Market Proxy (VNINDEX) với nến OHLCV thật...")
     vnindex_raw = fetch_ticker_data('VNINDEX', n_bars=4500)
     require_real_ohlcv(vnindex_raw, 'VNINDEX')
+    print(f"   VNINDEX: {vnindex_raw['Data_Source'].iat[0] if 'Data_Source' in vnindex_raw else 'REAL_OHLC'} "
+          f"({len(vnindex_raw)} phiên, {vnindex_raw['Date'].min().date()} → {vnindex_raw['Date'].max().date()})")
 
     vnindex_df = vnindex_raw.rename(columns={'Close': 'VNINDEX'}).drop_duplicates(subset=['Date'], keep='last').sort_values('Date').reset_index(drop=True)
     vnindex_df['MA20'] = vnindex_df['VNINDEX'].rolling(20, min_periods=10).mean()

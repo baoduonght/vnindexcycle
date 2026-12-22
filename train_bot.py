@@ -104,7 +104,7 @@ def fetch_ticker_data(symbol, n_bars=4000):
             if response.status_code != 200:
                 logging.warning('%s: %s HTTP %s', symbol, source, response.status_code)
                 continue
-            return decode_ohlcv(response.json(), source)
+            return decode_ohlcv(response.json(), source, symbol=symbol)
         except (requests.RequestException, KeyError, ValueError, TypeError, OverflowError) as exc:
             logging.warning('Cannot load %s from %s: %s', symbol, source, exc)
     return fallback_ohlcv(symbol, n_bars)

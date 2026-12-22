@@ -8,6 +8,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
+from urllib.parse import parse_qs, urlparse
 
 from execution_policy import valid_bar, valid_prices
 from run_audit import STRATEGY_DEFAULTS
@@ -114,6 +115,111 @@ class MarketDataTests(unittest.TestCase):
         for provider, payload in [('VNDIRECT', dict(self.raw, v=100)), ('TCBS', {'data': [None]})]:
             with self.subTest(provider=provider), self.assertRaises(ValueError):
                 data.decode_ohlcv(payload, provider)
+
+    @staticmethod
+    def index_payload(prior=200, *, include_replay=True):
+        dates = pd.bdate_range(end='2021-12-31', periods=prior)
+        if include_replay:
+            dates = dates.append(pd.DatetimeIndex(['2022-01-04']))
+        # Actual out-of-range price envelopes previously rejected both feeds.
+        dates = pd.DatetimeIndex(['2012-02-10', '2020-09-29']).append(dates)
+        epochs = [int(day.tz_localize(data.MARKET_TZ).timestamp()) for day in dates]
+        n = len(dates) - 2
+        return dict(s='ok', t=epochs, o=[410.11, 916.63] + [900]*n,
+                    h=[409.97, 917.49] + [910]*n, l=[403.65, 904.69] + [890]*n,
+                    c=[405.02, 903.98] + [905]*n, v=[1000]*len(dates))
+
+    def test_online_signal_window_excludes_only_pre_warmup_history(self):
+        payload = self.index_payload()
+        with (patch.object(quant_bot, 'QUANT_OFFLINE', False),
+              patch.object(quant_bot.requests, 'get') as get,
+              patch.object(quant_bot, 'fallback_ohlcv') as tv):
+            get.return_value.status_code = 200
+            get.return_value.json.return_value = payload
+            result = quant_bot.fetch_ticker_data('VNINDEX')
+            tv.assert_not_called()
+        get.assert_called_once()
+        url = urlparse(get.call_args.args[0])
+        expected = int(pd.Timestamp('2021-01-01', tz=data.MARKET_TZ).timestamp())
+        self.assertEqual(parse_qs(url.query)['from'], [str(expected)])
+        self.assertEqual(len(result), 201)
+        self.assertEqual(result.Date.iat[-1], pd.Timestamp('2022-01-04'))
+        self.assertEqual(result.Close.tolist(), [905]*201)
+        self.assertEqual(result.Data_Source.unique().tolist(), ['VNDIRECT'])
+        self.assertEqual(result.Data_Quality.unique().tolist(), ['REAL_OHLC'])
+        with self.assertRaisesRegex(ValueError, '2012-02-10'):
+            data.decode_ohlcv(payload, 'DNSE_ENTRADE')  # Unbounded training history.
+        first_source, train_url = next(data.ohlcv_sources('VNINDEX'))
+        self.assertEqual(first_source, 'DNSE_ENTRADE')
+        self.assertEqual(parse_qs(urlparse(train_url).query)['from'],
+                         [str(int(pd.Timestamp('2012-01-01', tz=data.MARKET_TZ).timestamp()))])
+
+    def test_signal_window_rejects_bad_or_short_sources_without_splicing(self):
+        invalid = self.index_payload()
+        invalid['c'][-1] = 850
+        duplicate = self.index_payload()
+        duplicate['t'][3] = duplicate['t'][2]
+        unknown = self.index_payload()
+        unknown['t'][0] = 'unparseable'
+        for payload, reason in ((invalid, '2022-01-04'), (duplicate, 'duplicate trading date'),
+                                (unknown, 'Expected ISO'), (self.index_payload(199), 'found 199'),
+                                (self.index_payload(include_replay=False), 'at least one market row')):
+            good = self.index_payload()
+            good['c'][-1] = 906
+            responses = [Mock(status_code=200, **{'json.return_value': item}) for item in (payload, good)]
+            with (self.subTest(reason=reason), patch.object(quant_bot, 'QUANT_OFFLINE', False),
+                  patch.object(quant_bot.requests, 'get', side_effect=responses) as get,
+                  self.assertLogs(level='WARNING') as logs):
+                bars = quant_bot.fetch_ticker_data('VNINDEX')
+                self.assertIn(reason, logs.output[0])
+                self.assertEqual(get.call_count, 2)
+                self.assertEqual(bars.Data_Source.unique().tolist(), ['DNSE_ENTRADE'])
+                self.assertEqual((len(bars), bars.Close.iat[-1]), (201, 906))
+
+    def test_custom_window_limits_network_only_including_tradingview(self):
+        dates = pd.bdate_range('2022-05-30', '2023-06-05')
+        raw = pd.DataFrame(dict(open=9, high=11, low=8, close=10, volume=100),
+                           index=dates.rename('datetime'))
+        raw.iloc[0, 0] = 100  # Invalid, but earlier than the signal history request.
+        tv = Mock()
+        tv.get_hist.return_value = raw
+        with (patch.object(quant_bot, 'BACKTEST_START_DATE', '2023-06-01'),
+              patch.object(quant_bot, 'QUANT_OFFLINE', False),
+              patch.object(quant_bot.requests, 'get', return_value=Mock(status_code=503)) as get,
+              patch.object(data, '_tradingview', return_value=(tv, 'daily')),
+              self.assertLogs(level='WARNING')):
+            bars = quant_bot.fetch_ticker_data('VNINDEX')
+            self.assertEqual(bars.Date.iat[0], pd.Timestamp('2022-06-01'))
+            self.assertEqual(bars.Data_Source.iat[0], 'TRADINGVIEW')
+            raw.rename_axis('Date').reset_index().rename(columns=str.title).to_csv('data/VNINDEX.csv', index=False)
+            get.reset_mock()
+            with self.assertRaisesRegex(ValueError, '2022-05-30'):
+                quant_bot.fetch_ticker_data('VNINDEX')
+            get.assert_not_called()
+            tv.get_hist.assert_called_once()
+
+    def test_kbs_equity_fallback_checks_symbol_and_converts_only_prices(self):
+        rows = [dict(t=f'{d:%Y-%m-%d} 07:00', o=53700, h=54000, l=53300, c=53900, v=1342000)
+                for d in reversed(self.dates)]
+        payload = {'symbol': 'VNM', 'data_day': rows}
+        replies = [Mock(status_code=503), Mock(status_code=404),
+                   Mock(status_code=200, **{'json.return_value': payload})]
+        with (patch.object(quant_bot, 'QUANT_OFFLINE', False),
+              patch.object(quant_bot.requests, 'get', side_effect=replies), self.assertLogs(level='WARNING')):
+            frame = quant_bot.fetch_ticker_data('VNM')
+        self.assertEqual(frame.Data_Source.unique().tolist(), ['KBS'])
+        self.assertEqual(frame.Date.tolist(), list(self.dates))
+        self.assertEqual(frame.loc[0, ['Open', 'High', 'Low', 'Close', 'Volume']].tolist(),
+                         [53.7, 54., 53.3, 53.9, 1342000])
+        self.assertNotIn('KBS', dict(data.ohlcv_sources('VNINDEX')))
+        for sym in ['EIB', 'VNINDEX']:
+            with self.assertRaisesRegex(ValueError, 'equity symbol'):
+                data.decode_ohlcv(payload, 'KBS', symbol=sym)
+        for bad in (dict(c=40000), dict(v=-1), dict(l=True), dict(h=None),
+                    dict(Data_Quality='SYNTHETIC_CLOSE_ONLY')):
+            broken = {'symbol': 'VNM', 'data_day': [dict(rows[0], **bad), *rows[1:]]}
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                data.decode_ohlcv(broken, 'KBS', symbol='VNM')
 
     def test_two_modes_fetch_each_ticker_once_and_use_the_same_scored_breadth(self):
         from run_audit import strategy_settings

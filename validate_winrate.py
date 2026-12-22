@@ -17,7 +17,7 @@ from pathlib import Path
 import shutil
 import sys
 
-from ohlcv_quality import OHLCVValidationError, validate_rows, write_json_atomic
+from ohlcv_quality import OHLCVValidationError, require_index_coverage, validate_rows, write_json_atomic
 from run_audit import STRATEGY_DEFAULTS
 
 ROOT = Path(__file__).resolve().parent
@@ -35,16 +35,7 @@ def validate_market_coverage(rows, symbol='VNINDEX', start_date=BACKTEST_START):
         return
     before = sum(row['Date'] < start_date for row in rows)
     in_period = sum(row['Date'] >= start_date for row in rows)
-    reasons = []
-    if before < 200:
-        reasons.append(f'at least 200 market rows strictly before {start_date} are required; found {before}')
-    if not in_period:
-        reasons.append(f'at least one market row on or after {start_date} and before the cutoff is required')
-    if reasons:
-        raise OHLCVValidationError(symbol, [{
-            'csv_row': None, 'date': None, 'reasons': reasons, 'raw_values': {},
-            'parsed_values': {'warmup_rows': before, 'in_period_rows': in_period},
-        }])
+    require_index_coverage(before, in_period, start_date)
 
 
 def validate_input_file(path, symbol, end_date, reportdir):
