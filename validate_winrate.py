@@ -17,6 +17,7 @@ from pathlib import Path
 import shutil
 import sys
 
+from macro_quality import check_macro_calendar, read_macro_rows
 from ohlcv_quality import OHLCVValidationError, require_index_coverage, validate_rows, write_json_atomic
 from run_audit import STRATEGY_DEFAULTS
 
@@ -104,50 +105,9 @@ def validate_input_file(path, symbol, end_date, reportdir):
         raise
 
 
-MACRO_COLUMNS = ('DXY', 'US10Y', 'USD_VND')
-MAX_MACRO_MISSING = 0.10
-MAX_MACRO_GAP = 5
-
-
-def _macro_number(raw, column, stamp):
-    if raw.strip().lower() in ('', 'nan', 'na', 'n/a', 'null'):
-        return None
-    try:
-        value = float(raw)
-    except ValueError as exc:
-        raise ValueError(f'{stamp}: nonnumeric {column}') from exc
-    if column == 'USD_VND':
-        if 10 <= value <= 40:
-            value *= 1000
-        if not 15000 <= value <= 35000:
-            raise ValueError(f'{stamp}: invalid USD_VND')
-    if not math.isfinite(value) or (column == 'DXY' and value <= 0):
-        raise ValueError(f'{stamp}: invalid {column}')
-    return value
-
-
 def validate_macro_data(source, market_rows, end_date):
     """Check the actual VNINDEX calendar, including the 120-session Z-score warmup."""
-    reader = csv.DictReader(io.StringIO(source.decode('utf-8-sig'), newline=''), strict=True)
-    header = reader.fieldnames or []
-    missing = {'Date', *MACRO_COLUMNS} - set(header)
-    if missing or len(set(header)) != len(header):
-        raise ValueError('Missing or duplicate macro headers: ' + ', '.join(sorted(missing)))
-    rows = {}
-    for row in reader:
-        stamp = row['Date']
-        try:
-            if date.fromisoformat(stamp).isoformat() != stamp:
-                raise ValueError
-        except (TypeError, ValueError) as exc:
-            raise ValueError(f'Invalid macro Date at CSV row {reader.line_num}') from exc
-        if stamp in rows:
-            raise ValueError(f'Duplicate macro Date: {stamp}')
-        if None in row or any(row[col] is None for col in MACRO_COLUMNS):
-            raise ValueError(f'{stamp}: malformed macro row')
-        rows[stamp] = row
-    if not rows:
-        raise ValueError('Empty macro CSV')
+    rows = read_macro_rows(source)
     sessions = sorted(row['Date'] for row in market_rows if row['Date'] <= end_date)
     warmup = [d for d in sessions if d < BACKTEST_START][-120:]
     required = warmup + [d for d in sessions if d >= BACKTEST_START]
@@ -156,35 +116,7 @@ def validate_macro_data(source, market_rows, end_date):
     last = required[-1]
     if (date.fromisoformat(end_date) - date.fromisoformat(last)).days > 14:
         raise ValueError(f'Last VNINDEX session {last} is stale for cutoff {end_date}')
-    gaps = sorted(set(required) - rows.keys())
-    if gaps:
-        raise ValueError(f'Missing {len(gaps)} VNINDEX sessions in macro CSV, last: {gaps[-1]}')
-    calendar = sorted(d for d in rows if required[0] <= d <= last)
-    coverage = {'last_session': last, 'calendar_rows': len(calendar), 'missing_counts': {}}
-    for column in MACRO_COLUMNS:
-        previous = None
-        lagged = {}
-        missing_count = streak = 0
-        for stamp in calendar:
-            # Match ffill().shift(1) on the full calendar before the VNINDEX join.
-            lagged[stamp] = previous
-            value = _macro_number(rows[stamp][column], column, stamp)
-            if value is None:
-                missing_count += 1
-                streak += 1
-                if streak > MAX_MACRO_GAP:
-                    raise ValueError(f'{stamp}: {column} missing for over {MAX_MACRO_GAP} rows')
-            else:
-                previous = value
-                streak = 0
-        if missing_count > MAX_MACRO_MISSING * len(calendar):
-            raise ValueError(f'{column}: more than {MAX_MACRO_MISSING:.0%} missing values')
-        coverage['missing_counts'][column] = missing_count
-        for i in range(len(warmup), len(required)):
-            window = [lagged[d] for d in required[i-119:i+1] if lagged[d] is not None]
-            if len(window) < 5 or min(window) == max(window):
-                raise ValueError(f'{required[i]}: no usable Z_{column} after publication lag')
-    return coverage
+    return check_macro_calendar(rows, required, warmup=len(warmup))
 
 
 def summarize(nav_rows, trades, start=None, end=None, initial=100_000_000):
@@ -468,7 +400,7 @@ def _run_validation(parser, args, protocol):
     (snapshot/'models').mkdir(parents=True, exist_ok=True)
     (snapshot/'data'/macro_path.name).write_bytes(macro_source)
     for name in ('quant_bot.py','execution_policy.py','market_data.py','run_audit.py',
-                 'vn30_universe.py','validate_winrate.py','ohlcv_quality.py'):
+                 'vn30_universe.py','validate_winrate.py','ohlcv_quality.py','macro_quality.py'):
         shutil.copyfile(ROOT/name, snapshot/name)
     for path in (ROOT/'models').glob('xgboost_*.json'):
         shutil.copyfile(path, snapshot/'models'/path.name)

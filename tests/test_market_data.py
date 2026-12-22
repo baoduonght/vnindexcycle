@@ -221,6 +221,31 @@ class MarketDataTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 data.decode_ohlcv(broken, 'KBS', symbol='VNM')
 
+    def test_first_market_day_can_be_a_us_holiday(self):
+        from macro_quality import load_model_macro
+        i = np.arange(len(self.dates))
+        macro = pd.DataFrame(dict(Date=self.dates, DXY=95+i/100, US10Y=3+i/1000, USD_VND=23000+i))
+        macro.loc[0, 'US10Y'] = np.nan
+        macro.to_csv('data/markets_database10years.csv', index=False)
+        result = load_model_macro(self.dates)
+        self.assertTrue(pd.isna(result.US10Y.iat[0]))
+        self.assertEqual(result.US10Y.iat[1], 3.001)
+
+    def test_corrupt_macro_stops_training_and_scoring_before_stock_load(self):
+        index = self.bars.assign(Data_Quality='REAL_OHLC')
+        i = np.arange(len(index))
+        macro = pd.DataFrame(dict(Date=index.Date, DXY=95+i/100, US10Y=3+i/1000, USD_VND=23000+i))
+        for column in ('US10Y', 'USD_VND', 'DXY'):
+            macro.assign(**{column: np.nan}).to_csv('data/markets_database10years.csv', index=False)
+            for bot in (quant_bot, train_bot):
+                with (self.subTest(bot=bot, column=column), redirect_stdout(io.StringIO()),
+                      patch.dict(os.environ, FORCE_RETRAIN_HISTORY='1'),
+                      patch.object(bot, 'fetch_ticker_data', return_value=index) as fetch):
+                    with self.assertRaisesRegex(ValueError, column):
+                        bot.main()
+                    fetch.assert_called_once_with('VNINDEX', n_bars=4500)
+                    self.assertFalse(Path('outputs').exists())
+
     def test_two_modes_fetch_each_ticker_once_and_use_the_same_scored_breadth(self):
         from run_audit import strategy_settings
         symbols = [f'T{i:02}' for i in range(15)]

@@ -1,117 +1,19 @@
-import pandas as pd
-import numpy as np
-try:
-    from tvDatafeed import TvDatafeed, Interval
-    tv = TvDatafeed()
-except Exception:
-    tv = None
-    Interval = None
-import pandas_datareader.data as web
-import yfinance as yf
-import datetime
+"""Collect raw macro data and publish only a validated, complete snapshot."""
+from datetime import date
+import logging
 import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import numpy as np
+import pandas as pd
 import requests
 
-print("🚀 Khởi động Siêu Radar Vĩ mô: Bản Tối thượng (Mốc 2011-06 -> Nay | 100% Raw Data)...")
+from macro_quality import MACRO_COLUMNS, check_macro_calendar, read_macro_rows
 
-# Lấy dư từ 01/06/2011 để MA200 và Rolling Z-Score 120 phiên sẵn sàng ngay đầu năm 2012
-START_FETCH_DATE = '2011-06-01'
-start_date = pd.to_datetime(START_FETCH_DATE)
-end_date = pd.to_datetime('today')
-start_ts = int(start_date.timestamp())
-end_ts = int(datetime.datetime.now().timestamp())
 
-# MÀNG LỌC ĐẶC BIỆT: Triệt tiêu múi giờ (02:00:00) để chống lệch dòng
-def clean_index(df):
-    if df is not None and not df.empty:
-        df = df.copy()
-        df.index = pd.to_datetime(pd.to_datetime(df.index).strftime('%Y-%m-%d'))
-        df = df[~df.index.duplicated(keep='last')]
-    return df
-
-# =====================================================================
-# --- PHẦN 1: DỮ LIỆU CƠ SỞ & PHÁI SINH VIỆT NAM (HYBRID API) ---
-# =====================================================================
-print("1. Đang quét chứng khoán Việt Nam (TradingView + DChart Fallback)...")
-local_df_list = []
-
-def get_vietnam_data(symbol):
-    if tv is not None and Interval is not None:
-        try:
-            exchange = 'HNX' if symbol == 'VN30F1M' else 'HOSE'
-            raw = tv.get_hist(symbol=symbol, exchange=exchange, interval=Interval.in_daily, n_bars=5000)
-            if raw is not None and len(raw) > 100:
-                return clean_index(raw)
-        except Exception:
-            pass
-
-    url = f"https://dchart-api.vndirect.com.vn/dchart/history?resolution=D&symbol={symbol}&from={start_ts}&to={end_ts}"
-    try:
-        headers = {'User-Agent': 'Mozilla/5.0'}
-        res = requests.get(url, headers=headers, timeout=15)
-        if res.status_code == 200:
-            data = res.json()
-            if data.get('s') == 'ok' and len(data.get('t', [])) > 0:
-                df = pd.DataFrame({
-                    'Date': pd.to_datetime(data['t'], unit='s'),
-                    'close': data['c'],
-                    'volume': data.get('v', [np.nan] * len(data['t']))
-                })
-                df.set_index('Date', inplace=True)
-                return clean_index(df)
-    except Exception:
-        pass
-    return pd.DataFrame()
-
-# 1. Kéo VNINDEX, VN30, Phái sinh
-vni_raw = get_vietnam_data('VNINDEX')
-if not vni_raw.empty:
-    vni_df = vni_raw[['close', 'volume']].copy()
-    vni_df.rename(columns={'close': 'VNINDEX', 'volume': 'VN_VOLUME'}, inplace=True)
-    local_df_list.append(vni_df)
-
-vn30_raw = get_vietnam_data('VN30')
-if not vn30_raw.empty:
-    vn30_df = vn30_raw[['close']].copy()
-    vn30_df.rename(columns={'close': 'VN30'}, inplace=True)
-    local_df_list.append(vn30_df)
-
-ps_raw = get_vietnam_data('VN30F1M')
-if not ps_raw.empty:
-    ps_df = ps_raw[['close']].copy()
-    ps_df.rename(columns={'close': 'VN30_F1M'}, inplace=True)
-    local_df_list.append(ps_df)
-
-if local_df_list:
-    local_df = pd.concat(local_df_list, axis=1)
-    if 'VN30_F1M' in local_df.columns and 'VN30' in local_df.columns:
-        local_df['DERIVATIVE_SPREAD'] = local_df['VN30_F1M'] - local_df['VN30']
-    local_df = local_df[~local_df.index.duplicated(keep='last')]
-else:
-    local_df = pd.DataFrame()
-
-# =====================================================================
-# --- PHẦN 2, 3, 4: KHỐI NGOẠI, VĨ MÔ TOÀN CẦU & FED ---
-# =====================================================================
-print("2. Đang kéo dữ liệu Dòng tiền, Vĩ mô Thế giới và Thanh khoản FED từ 2011-06...")
-
-# Khối ngoại & Tự doanh
-try:
-    headers = {'User-Agent': 'Mozilla/5.0'}
-    for flow_type, url_endpoint in [('NET_FOREIGN_FLOW', 'foreign_trading'), ('NET_PROP_FLOW', 'proprietary_trading')]:
-        url = f"https://finfo-api.vndirect.com.vn/v4/{url_endpoint}?q=code:VNINDEX~date:gte:{START_FETCH_DATE}&sort=date&size=5000"
-        res = requests.get(url, headers=headers, timeout=15)
-        if res.status_code == 200 and 'data' in res.json() and res.json()['data']:
-            df = pd.DataFrame(res.json()['data'])
-            df[flow_type] = pd.to_numeric(df['buyVal'], errors='coerce') - pd.to_numeric(df['sellVal'], errors='coerce')
-            df = df[['date', flow_type]].rename(columns={'date': 'Date'}).set_index('Date')
-            df = clean_index(df)
-            local_df = pd.concat([local_df, df[~df.index.duplicated(keep='last')]], axis=1)
-except Exception:
-    pass
-
-# Vĩ mô toàn cầu (Yahoo Finance)
-yf_symbols = {
+START_FETCH_DATE = '2011-06-01'  # Preserve the pre-2012 Z-score warmup.
+YF_SYMBOLS = {
     'DX-Y.NYB': 'DXY',
     '^TNX': 'US10Y',
     '^IRX': 'US2Y',
@@ -122,83 +24,175 @@ yf_symbols = {
     'CNY=X': 'USD_CNY',
     'VNQ': 'US_REAL_ESTATE'
 }
-try:
-    raw_yf = yf.download(list(yf_symbols.keys()), start=START_FETCH_DATE, progress=False, auto_adjust=False)
-    if raw_yf is not None and not raw_yf.empty:
-        close_yf = raw_yf['Close'] if 'Close' in raw_yf else raw_yf
-        global_df = close_yf.rename(columns=yf_symbols)
-        global_df = clean_index(global_df)
+LOCAL_COLUMNS = ('VNINDEX', 'VN_VOLUME', 'VN30', 'VN30_F1M', 'DERIVATIVE_SPREAD',
+                 'NET_FOREIGN_FLOW', 'NET_PROP_FLOW', 'USD_VND', 'VN10Y')
+MASTER = 'markets_database10years.csv'
+LOG = logging.getLogger(__name__)
 
-        # CHUYỂN HỘ KHẨU TỶ GIÁ USD/VND VỀ VN & CHUẨN HÓA ĐƠN VỊ 2011-2013
-        if 'USD_VND' in global_df.columns:
-            usd_vnd_s = pd.to_numeric(global_df['USD_VND'], errors='coerce')
-            usd_vnd_s = usd_vnd_s.apply(lambda x: x * 1000.0 if (pd.notna(x) and 10.0 <= x <= 40.0) else x)
-            usd_vnd_s = usd_vnd_s.apply(lambda x: np.nan if (pd.notna(x) and (x < 15000.0 or x > 35000.0)) else x)
-            local_df = pd.concat([local_df, usd_vnd_s.to_frame('USD_VND')], axis=1)
-            global_df.drop(columns=['USD_VND'], inplace=True)
-    else:
-        global_df = pd.DataFrame()
-except Exception:
-    global_df = pd.DataFrame()
 
-# VN10Y (Từ TradingView)
-if tv is not None and Interval is not None:
+def clean_index(df):
+    frame = df.copy()
+    frame.index = pd.to_datetime(pd.to_datetime(frame.index).strftime('%Y-%m-%d'))
+    if frame.index.has_duplicates or frame.index.hasnans:
+        raise ValueError('Duplicate or invalid macro dates')
+    return frame
+
+
+def local_data(rates):
     try:
-        vn10y_raw = tv.get_hist(symbol='VN10Y', exchange='TVC', interval=Interval.in_daily, n_bars=5000)
-        if vn10y_raw is not None and not vn10y_raw.empty:
-            vn10y_df = vn10y_raw[['close']].rename(columns={'close': 'VN10Y'})
-            vn10y_df = clean_index(vn10y_df)
-            local_df = pd.concat([local_df, vn10y_df], axis=1)
-    except Exception:
-        pass
+        from tvDatafeed import TvDatafeed, Interval
+        tv = TvDatafeed()
+    except Exception as exc:
+        LOG.warning('TradingView unavailable: %s', exc)
+        tv = None
 
-# FED Liquidity (100% Raw Data - Không dùng ffill/fillna)
-try:
-    fred_df = web.DataReader(['WALCL', 'WTREGEN', 'RRPONTSYD'], 'fred', start_date, end_date)
-    fred_df['FED_LIQUIDITY'] = fred_df['WALCL'] - fred_df['WTREGEN'] - fred_df['RRPONTSYD']
-    fred_df = fred_df[['FED_LIQUIDITY']]
-    fred_df = clean_index(fred_df)
-except Exception:
-    fred_df = pd.DataFrame()
+    def vietnam(symbol, exchange):
+        if tv is not None:
+            try:
+                raw = tv.get_hist(symbol=symbol, exchange=exchange, interval=Interval.in_daily, n_bars=5000)
+                if raw is not None and len(raw) > 100:
+                    return clean_index(raw)
+            except Exception as exc:
+                LOG.warning('TradingView %s: %s', symbol, exc)
+        if exchange == 'TVC':
+            return pd.DataFrame()
+        try:
+            res = requests.get('https://dchart-api.vndirect.com.vn/dchart/history', params={
+                'resolution': 'D', 'symbol': symbol, 'from': int(pd.Timestamp(START_FETCH_DATE).timestamp()),
+                'to': int(pd.Timestamp.now(tz='UTC').timestamp()),
+            }, headers={'User-Agent': 'Mozilla/5.0'}, timeout=15)
+            res.raise_for_status()
+            data = res.json()
+            dates = pd.to_datetime(data['t'], unit='s', utc=True).tz_convert('Asia/Ho_Chi_Minh')
+            return clean_index(pd.DataFrame({'close': data['c'], 'volume': data.get('v', np.nan)}, index=dates))
+        except Exception as exc:
+            LOG.warning('VNDirect %s: %s', symbol, exc)
+            return pd.DataFrame()
 
-# =====================================================================
-# --- PHẦN 5: HỢP NHẤT & GỌT RÁC ---
-# =====================================================================
-print("5. Đang xử lý hợp nhất và giữ trọn dữ liệu từ 2011-06-01...")
-combo_df = pd.concat([local_df, global_df, fred_df], axis=1, join='outer')
+    frames = [rates]
+    for symbol, exchange, name in [('VNINDEX', 'HOSE', 'VNINDEX'), ('VN30', 'HOSE', 'VN30'),
+                                   ('VN30F1M', 'HNX', 'VN30_F1M'), ('VN10Y', 'TVC', 'VN10Y')]:
+        raw = vietnam(symbol, exchange)
+        if not raw.empty:
+            frames.append(raw['close'].rename(name))
+            if symbol == 'VNINDEX':
+                frames.append(raw['volume'].rename('VN_VOLUME'))
+    for name, endpoint in [('NET_FOREIGN_FLOW', 'foreign_trading'), ('NET_PROP_FLOW', 'proprietary_trading')]:
+        try:
+            res = requests.get(f'https://finfo-api.vndirect.com.vn/v4/{endpoint}', params={
+                'q': f'code:VNINDEX~date:gte:{START_FETCH_DATE}', 'sort': 'date', 'size': 5000,
+            }, headers={'User-Agent': 'Mozilla/5.0'}, timeout=15)
+            res.raise_for_status()
+            flows = pd.DataFrame(res.json()['data']).set_index('date')
+            net = pd.to_numeric(flows['buyVal']) - pd.to_numeric(flows['sellVal'])
+            frames.append(clean_index(net.rename(name)))
+        except Exception as exc:
+            LOG.warning('VNDirect %s: %s', name, exc)
+    return pd.concat(frames, axis=1)
 
-# Giữ dữ liệu từ đúng 01/06/2011 trở đi (đủ vùng đệm cho toàn bộ năm 2012)
-combo_df = combo_df[combo_df.index >= START_FETCH_DATE]
 
-# Sắp xếp lại thời gian từ mới nhất xuống cũ nhất
-combo_df = combo_df.apply(pd.to_numeric, errors='coerce').round(4).sort_index(ascending=False)
-combo_df.index.name = 'Date'
+def fed_data():
+    try:
+        import pandas_datareader.data as web
+        fed = web.DataReader(['WALCL', 'WTREGEN', 'RRPONTSYD'], 'fred', START_FETCH_DATE, date.today())
+        return clean_index((fed.WALCL - fed.WTREGEN - fed.RRPONTSYD).rename('FED_LIQUIDITY'))
+    except Exception as exc:
+        LOG.warning('FRED: %s', exc)
+        return pd.DataFrame()
 
-# =====================================================================
-# --- PHẦN 6: XUẤT XƯỞNG ---
-# =====================================================================
-print("6. Đang xuất CSV...")
-os.makedirs('data', exist_ok=True)
-def update_csv(filename, new_df):
-    if not new_df.empty:
-        new_df.to_csv(filename)
-        print(f"✅ Đã đóng gói: {filename} ({len(new_df):,} dòng | {new_df.index.min().strftime('%Y-%m-%d')} -> {new_df.index.max().strftime('%Y-%m-%d')})")
 
-# Xuất file tổng
-update_csv('data/markets_database10years.csv', combo_df)
-update_csv('data/markets_database_now.csv', combo_df.head(30))
+def yahoo_data(download):
+    """A successful batch can still contain an empty column for a failed ticker."""
+    def closes(symbols):
+        try:
+            raw = download(symbols, start=START_FETCH_DATE, progress=False, auto_adjust=False,
+                           threads=False, timeout=15)
+            close = raw['Close']
+            if isinstance(close, pd.Series) and len(symbols) == 1:
+                close = close.to_frame(symbols[0])
+            frame = clean_index(close.reindex(columns=symbols)).apply(pd.to_numeric, errors='coerce')
+            frame = frame.replace([np.inf, -np.inf], np.nan)
+            if 'VND=X' in frame:
+                rate = frame['VND=X']
+                rate = rate.where(~rate.between(10, 40), rate * 1000)
+                frame['VND=X'] = rate.where(rate.between(15000, 35000))
+            return frame
+        except Exception as exc:
+            LOG.warning('Yahoo %s: %s', symbols, exc)
+            return pd.DataFrame()
 
-# Xuất file VN (Vẫn giữ các ngày nghỉ lễ để đồng bộ mốc thời gian)
-local_cols = local_df.columns.intersection(combo_df.columns)
-if not local_cols.empty:
-    local_df_clean = combo_df[local_cols]
-    update_csv('data/vn_markets_database10years.csv', local_df_clean)
+    frame = closes(list(YF_SYMBOLS))
+    for ticker, column in YF_SYMBOLS.items():
+        if ticker in frame and frame[ticker].notna().any():
+            continue
+        LOG.warning('Yahoo %s (%s) missing; retrying individually', ticker, column)
+        retry = closes([ticker])
+        if ticker not in retry or not retry[ticker].notna().any():
+            if column in MACRO_COLUMNS:
+                raise ValueError(f'Yahoo {ticker}: no usable {column} after retry')
+            continue
+        frame = frame.drop(columns=ticker, errors='ignore').join(retry, how='outer')
+    return frame.rename(columns=YF_SYMBOLS)
 
-# Xuất file Vĩ mô Toàn cầu
-global_cols = list(global_df.columns) + list(fred_df.columns)
-global_cols = [c for c in global_cols if c in combo_df.columns]
-if global_cols:
-    global_macro_clean = combo_df[global_cols]
-    update_csv('data/global_markets_database10years.csv', global_macro_clean)
 
-print("🎉 HOÀN TẤT! Dữ liệu gốc 100% (không fill) đã phủ kín từ 06/2011 đến nay.")
+def checked_snapshot(frame):
+    source = frame.to_csv(index_label='Date', date_format='%Y-%m-%d', lineterminator='\n').encode('utf-8')
+    rows = read_macro_rows(source)
+    days = sorted(rows)
+    if days[0] > START_FETCH_DATE or sum(d < '2012-01-01' for d in days) < 120:
+        raise ValueError('Incomplete macro warmup before 2012')
+    check_macro_calendar(rows, days, warmup=120)
+    return source
+
+
+def publish_snapshot(fresh, directory=Path('data')):
+    """Validate before consulting the archive, so a failed provider cannot look healthy."""
+    fresh = clean_index(fresh)
+    fresh = fresh.loc[fresh.index >= START_FETCH_DATE].apply(pd.to_numeric, errors='raise').round(4)
+    if 'VNINDEX' not in fresh or not fresh['VNINDEX'].notna().any():
+        raise ValueError('No current VNINDEX calendar for macro update')
+    checked_snapshot(fresh)
+    master = directory / MASTER
+    if master.exists():
+        prior = pd.read_csv(master, index_col='Date', parse_dates=['Date'])
+        prior = clean_index(prior)
+        for column in (*MACRO_COLUMNS, 'VNINDEX'):
+            latest = fresh[column].dropna().index.max()
+            if column in prior and latest < prior[column].dropna().index.max():
+                raise ValueError(f'Stale {column} history ends at {latest.date()}')
+        # Only recover actual observations for the same date and field. Never ffill the raw CSV.
+        fresh = fresh.combine_first(prior)
+    if {'VN30_F1M', 'VN30'} <= set(fresh):
+        fresh['DERIVATIVE_SPREAD'] = (fresh['VN30_F1M'] - fresh['VN30']).round(4)
+    local = [c for c in LOCAL_COLUMNS if c in fresh]
+    # Keep the existing Yahoo ticker order for downstream CSV consumers.
+    other = [YF_SYMBOLS[t] for t in sorted(YF_SYMBOLS) if YF_SYMBOLS[t] in fresh and YF_SYMBOLS[t] not in local]
+    other.extend(sorted(set(fresh) - set(local) - set(other)))
+    full = fresh[local + other].sort_index(ascending=False)
+    full.index.name = 'Date'
+    validated = checked_snapshot(full)
+    directory.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=directory) as temp:
+        stage = Path(temp)
+        (stage / MASTER).write_bytes(validated)
+        for name, frame in [('markets_database_now.csv', full.head(30)),
+                            ('vn_markets_database10years.csv', full[local]),
+                            ('global_markets_database10years.csv', full[other])]:
+            frame.to_csv(stage / name, date_format='%Y-%m-%d', lineterminator='\n')
+        # Publish the file consumed by both bots last, replacing each file atomically.
+        for path in sorted(stage.iterdir(), key=lambda p: p.name == MASTER):
+            os.replace(path, directory / path.name)
+    print(f'{master}: {len(full)} rows ({full.index.min().date()} -> {full.index.max().date()})')
+    print('Valid observations:', full[list(MACRO_COLUMNS)].count().to_dict())
+
+
+def main():
+    import yfinance as yf
+
+    world = yahoo_data(yf.download)
+    local = local_data(world.pop('USD_VND'))
+    publish_snapshot(pd.concat([local, world, fed_data()], axis=1))
+
+
+if __name__ == '__main__':
+    main()

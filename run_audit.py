@@ -80,7 +80,7 @@ def manifest_for_mode(snapshot, mode, effective_config):
 def build_manifest(root, mode, model_files, frames, effective_config, loaded, missing):
     root = Path(root)
     paths = ['quant_bot.py', 'execution_policy.py', 'market_data.py', 'run_audit.py',
-             'ohlcv_quality.py', 'vn30_universe.py',
+             'ohlcv_quality.py', 'macro_quality.py', 'vn30_universe.py',
              'data/markets_database10years.csv'] + list(model_files)
     return manifest_for_mode({
         'created_utc': datetime.now(timezone.utc).isoformat(),

@@ -8,6 +8,7 @@ import math
 import sys
 import os
 from pathlib import Path
+from macro_quality import load_model_macro
 from market_data import (HTTP_HEADERS, MIN_BREADTH_MEMBERS, breadth_above_ma50, decode_ohlcv, fallback_ohlcv,
                          ohlcv_sources, read_local_ohlcv, require_real_ohlcv)
 from ohlcv_quality import require_index_coverage
@@ -1260,6 +1261,7 @@ def prepare_inputs():
     print("1. Đang tải Market Proxy (VNINDEX) với nến OHLCV thật...")
     vnindex_raw = fetch_ticker_data('VNINDEX', n_bars=4500)
     require_real_ohlcv(vnindex_raw, 'VNINDEX')
+    macro_df = load_model_macro(vnindex_raw['Date'])
     print(f"   VNINDEX: {vnindex_raw['Data_Source'].iat[0] if 'Data_Source' in vnindex_raw else 'REAL_OHLC'} "
           f"({len(vnindex_raw)} phiên, {vnindex_raw['Date'].min().date()} → {vnindex_raw['Date'].max().date()})")
 
@@ -1372,16 +1374,10 @@ def prepare_inputs():
     # 3. TẢI BỘ NHỚ AI & ĐỒNG BỘ VĨ MÔ CSV
     # ==========================================
     print("3. Đang tải Não bộ AI tĩnh & Đồng bộ Vĩ mô + Độ rộng...")
-    try:
-        macro_df = pd.read_csv('data/markets_database10years.csv')
-        avail_cols = ['Date', 'DXY', 'US10Y', 'USD_VND']
-        if 'FED_LIQUIDITY' in macro_df.columns:
-            avail_cols.append('FED_LIQUIDITY')
-        macro_df = macro_df[avail_cols].copy()
-        macro_df['Date'] = pd.to_datetime(macro_df['Date']).dt.strftime('%Y-%m-%d')
-        macro_df = macro_df.drop_duplicates(subset=['Date'], keep='last').sort_values('Date').reset_index(drop=True)
-    except Exception as e:
-        sys.exit(f"🛑 LỖI ĐỌC FILE VĨ MÔ: {e}")
+    avail_cols = ['Date', 'DXY', 'US10Y', 'USD_VND']
+    if 'FED_LIQUIDITY' in macro_df:
+        avail_cols.append('FED_LIQUIDITY')
+    macro_df = macro_df[avail_cols].copy()
 
     # LÀM SẠCH TỶ GIÁ USD/VND (Xử lý đơn vị nghìn 21.055, 21.0 và dị biệt 3210, 3211)
     # TUYỆT ĐỐI KHÔNG dùng interpolate() hay bfill() (chống rò rỉ dữ liệu tương lai / Look-ahead Bias)
