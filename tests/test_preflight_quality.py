@@ -37,6 +37,84 @@ def write_csv(path, rows):
     return path.read_bytes()
 
 
+class MacroValidationTests(unittest.TestCase):
+    def setUp(self):
+        self.market = bars('2021-06-01', 221)
+        self.rows = [dict(Date=r['Date'], DXY=95 + i/100, US10Y=3 + i/1000, USD_VND=23 + i/1000)
+                     for i, r in enumerate(self.market)]
+        self.end = self.rows[-1]['Date']
+
+    def encode(self, rows):
+        stream = io.StringIO()
+        writer = csv.DictWriter(stream, fieldnames=['Date', 'DXY', 'US10Y', 'USD_VND'])
+        writer.writeheader()
+        writer.writerows(rows)
+        return stream.getvalue().encode('utf-8-sig')
+
+    def validate(self, rows):
+        return validate_winrate.validate_macro_data(self.encode(rows), self.market, self.end)
+
+    def test_descending_calendar_with_holidays_and_weekend_cutoff(self):
+        self.rows[-2]['US10Y'] = 'NaN'
+        self.rows[-1]['DXY'] = ''
+        self.end = (date.fromisoformat(self.end) + timedelta(days=2)).isoformat()
+        result = self.validate(reversed(self.rows))
+        self.assertEqual(result['missing_counts'], {'DXY': 1, 'US10Y': 1, 'USD_VND': 0})
+        self.assertEqual(result['last_session'], self.market[-1]['Date'])
+
+    def test_empty_duplicate_corrupt_or_stale_dates(self):
+        for bad, reason in [(self.rows[:0], 'Empty'), (self.rows + [self.rows[0]], 'Duplicate'),
+                            (self.rows[:-1], 'Missing 1 VNINDEX'), (self.rows[:10], 'Missing'),
+                            (self.rows + [dict(self.rows[0], Date='2024-02-30')], 'Invalid macro Date')]:
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
+                self.validate(bad)
+        self.end = '2024-01-01'
+        with self.assertRaisesRegex(ValueError, 'stale'):
+            self.validate(self.rows)
+
+    def test_infinite_bad_scale_sparse_or_flat_features(self):
+        for column, value, reason in [('USD_VND', 5, 'invalid USD_VND'), ('US10Y', 'inf', 'invalid US10Y'),
+                                      ('DXY', 'oops', 'nonnumeric DXY')]:
+            with self.subTest(column=column), self.assertRaisesRegex(ValueError, reason):
+                self.validate(self.rows[:-1] + [dict(self.rows[-1], **{column: value})])
+        with self.assertRaisesRegex(ValueError, '10%'):
+            self.validate([dict(row, DXY='') if i % 4 == 0 else row for i, row in enumerate(self.rows)])
+        with self.assertRaisesRegex(ValueError, 'over 5'):
+            self.validate(self.rows[:-6] + [dict(r, US10Y='') for r in self.rows[-6:]])
+        # Variation on the final day is not available to the same session's model.
+        with self.assertRaisesRegex(ValueError, 'Z_DXY'):
+            self.validate([dict(r, DXY=100) for r in self.rows[:-1]] + [self.rows[-1]])
+
+    def test_cli_fails_before_snapshot_and_writes_only_diagnostics(self):
+        from tempfile import TemporaryDirectory
+        universe = types.ModuleType('vn30_universe')
+        universe.ALL_HISTORICAL_VN30_TICKERS = []
+        with (TemporaryDirectory() as temp, patch.dict('sys.modules', {'vn30_universe': universe}),
+              patch.object(validate_winrate.importlib.util, 'find_spec', return_value=object()),
+              redirect_stderr(io.StringIO()) as errors):
+            root = Path(temp)
+            write_csv(root/'VNINDEX.csv', self.market)
+            source = root/'markets_database10years.csv'
+            source.write_bytes(b'Date,DXY,US10Y')
+            out = root/'validation'
+            before = dict(os.environ)
+            with self.assertRaises(SystemExit) as caught:
+                validate_winrate.main(['--data-dir', temp, '--end-date', self.end, '--output', str(out)])
+            self.assertEqual(caught.exception.code, 2)
+            self.assertEqual(dict(os.environ), before)
+            self.assertIn('USD_VND', errors.getvalue())
+            self.assertEqual(list(out.iterdir()), [out/'preflight_report.json'])
+            report = json.loads((out/'preflight_report.json').read_bytes())
+            self.assertFalse(report['replay_started'])
+            self.assertEqual(report['sha256'], hashlib.sha256(source.read_bytes()).hexdigest())
+
+    def test_preflight_must_not_strip_synthetic_marker_and_relabel_as_real(self):
+        rows = bars()
+        rows[-1]['Data_Quality'] = 'SYNTHETIC_CLOSE_ONLY'
+        with self.assertRaisesRegex(OHLCVValidationError, 'REAL_OHLC'):
+            validate_winrate.validate_rows(rows, 'VNINDEX')
+
+
 class PreflightQualityTests(unittest.TestCase):
     def setUp(self):
         # Default mkdir inherits ordinary ACLs. Python 3.14 TemporaryDirectory

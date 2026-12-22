@@ -64,6 +64,8 @@ class WorkflowModeTests(unittest.TestCase):
         commit_step = next(step for step in self.steps if 'git add outputs/trading_log.csv' in step)
         self.assertIn('outputs/signal_diagnostics.csv', commit_step)
         self.assertIn('outputs/run_manifest.json', commit_step)
+        self.assertIn("jq -r '.comparison_modes[]' outputs/run_manifest.json", commit_step)
+        self.assertIn('"outputs/$mode"/{trading_log.csv,daily_nav.csv,completed_trades.csv,signal_diagnostics.csv,run_manifest.json}', commit_step)
 
     def test_tests_run_before_trading_process(self):
         self.assertLess(self.workflow.index('run: python run_tests.py'),

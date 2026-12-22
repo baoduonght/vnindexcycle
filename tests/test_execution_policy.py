@@ -10,12 +10,36 @@ from execution_policy import (
     signal_rejection,
     stop_fill_price,
     stop_fraction,
+    valid_bar,
+    valid_prices,
 )
 
 
 class EntryPolicyTests(unittest.TestCase):
     def setUp(self):
         self.quality = get_policy("quality")
+
+    def test_booleans_are_neither_prices_nor_bar_components(self):
+        self.assertFalse(valid_prices(True))
+        self.assertFalse(valid_bar(True, True, True, True))
+        self.assertFalse(valid_bar(2, 3, True, 2))
+        self.assertIsNone(opening_sell_price(True, 1))
+        self.assertIsNone(stop_fill_price(2, 3, True, 2, 2, 1.5))
+
+    def test_all_modes_require_structurally_valid_bars(self):
+        for mode in ('baseline', 'index_trend', 'quality', 'balanced', 'profit_guard'):
+            for col in range(4):
+                bar = [101, 110, 100, 109]
+                bar[col] = math.nan
+                with self.subTest(mode=mode, col=col):
+                    self.assertEqual(signal_rejection(get_policy(mode), *bar), 'invalid_signal_ohlc')
+
+    def test_mixed_and_string_prices_are_compared_numerically(self):
+        self.assertTrue(valid_bar('9', '11', 8, '10'))
+        self.assertFalse(valid_bar('10', '9', '1', '11'))
+        self.assertFalse(valid_bar('9', 'invalid', 8, '10'))
+        self.assertIsNone(signal_rejection(self.quality, '9', '11', 8, '10'))
+        self.assertEqual(stop_fill_price('10', '11', 8, '9', '10', '9.5'), 9.5)
 
     def test_valid_bullish_breakout_and_close_location_boundary(self):
         for close in (106.0, 107.0, 110.0):

@@ -1,27 +1,27 @@
 import pandas as pd
 import numpy as np
 import requests
-try:
-    from tvDatafeed import TvDatafeed, Interval
-    tv = None  # Instantiate only if the network fallback is needed.
-except Exception:
-    tv = None
-    Interval = None
 import xgboost as xgb
 import warnings
 import logging
+import math
 import sys
 import os
-import datetime
+from pathlib import Path
+from market_data import (HTTP_HEADERS, MIN_BREADTH_MEMBERS, breadth_above_ma50, decode_ohlcv, fallback_ohlcv,
+                         ohlcv_sources, read_local_ohlcv, require_real_ohlcv)
 from execution_policy import (get_policy, signal_rejection, open_rejection, profit_floor_price,
                               stop_fraction, stop_fill_price, opening_sell_price,
-                              valid_bar, position_budget)
-from run_audit import resolve_entry_mode, build_manifest, write_manifest
+                              LEADER_SALE, merge_pending_sells, plan_priority_exit,
+                              position_budget, valid_prices)
+from run_audit import (resolve_entry_mode, build_manifest, manifest_for_mode,
+                       strategy_settings, write_manifest)
 
 # Nạp biến môi trường từ file .env nếu có (dành cho chạy cục bộ)
 try:
     from dotenv import load_dotenv
-    load_dotenv()
+    if os.environ.get('PYTHON_DOTENV_DISABLED') != '1':
+        load_dotenv()
 except ImportError:
     pass
 
@@ -32,7 +32,9 @@ logging.getLogger("tvDatafeed").setLevel(logging.CRITICAL)
 
 # ==========================================
 # TỪ ĐIỂN PHÂN LOẠI NGÀNH VN30 (SECTOR MAP)
-# Khống chế rủi ro tập trung ngành (Sector Cap <= 2 mã/ngành)
+# Giới hạn số mã, không phải trần % NAV theo ngành. Leader có thể tạo hai
+# vị thế đủ slot (~40% danh nghĩa lúc mua); thị giá có thể làm tỷ trọng cao hơn.
+# Nếu mã cũ đã lãi >=10% khi xét, hủy yêu cầu giảm một nửa, giữ các lối thoát khác.
 # ==========================================
 SECTOR_MAP = {
     # 1. Ngân hàng (Banking)
@@ -84,7 +86,7 @@ SECTOR_MAP = {
 
 # ==========================================
 # TỪ ĐIỂN HỆ SINH THÁI / TẬP ĐOÀN LIÊN KẾT (ECOSYSTEM MAP)
-# Khống chế rủi ro sụp đổ chéo cùng họ (Ecosystem Cap <= 1 mã/hệ sinh thái)
+# Mặc định một mã mỗi hệ sinh thái, có thể thêm Leader trong giới hạn cấu hình.
 # Triệt tiêu rủi ro sụt giảm đồng thời như cặp VHM + VRE ngày 10/10/2025
 # ==========================================
 ECOSYSTEM_MAP = {
@@ -119,7 +121,9 @@ ECOSYSTEM_MAP = {
     'TCB': 'TECHCOM', 'TCX': 'TECHCOM',
 }
 
-BACKTEST_START_DATE = os.environ.get('BACKTEST_START_DATE', '2022-01-01')
+SETTINGS = strategy_settings(os.environ)
+DEFAULT_INITIAL_CAPITAL = 100_000_000.0
+BACKTEST_START_DATE = SETTINGS['BACKTEST_START_DATE']
 ENTRY_MODE = resolve_entry_mode(os.environ)
 get_policy(ENTRY_MODE)  # Fail explicitly on a misspelled mode.
 QUANT_OFFLINE = os.environ.get('QUANT_OFFLINE', '0').lower() in ('1', 'true', 'yes')
@@ -127,14 +131,19 @@ QUANT_OFFLINE = os.environ.get('QUANT_OFFLINE', '0').lower() in ('1', 'true', 'y
 # ==========================================
 # CỜ TÍNH NĂNG (FEATURE FLAGS - 4 CORE SOLUTIONS & ECOSYSTEM CONSTRAINTS)
 # ==========================================
-ENABLE_DYNAMIC_PERCENTILE_AI = os.environ.get('ENABLE_DYNAMIC_PERCENTILE_AI', 'True').lower() in ('true', '1', 'yes')
-ENABLE_ASYMMETRIC_ATR_EXIT = os.environ.get('ENABLE_ASYMMETRIC_ATR_EXIT', 'True').lower() in ('true', '1', 'yes')
-ENABLE_MA20_SLOPE_FILTER = os.environ.get('ENABLE_MA20_SLOPE_FILTER', 'True').lower() in ('true', '1', 'yes')
-ENABLE_ANTI_CHASE_FILTER = os.environ.get('ENABLE_ANTI_CHASE_FILTER', 'True').lower() in ('true', '1', 'yes')
-MAX_PER_SECTOR = int(os.environ.get('MAX_PER_SECTOR', '2'))        # Nới trần 2 mã/ngành, áp dụng Split-Size (10% NAV/lệnh khi cùng ngành)
-MAX_PER_ECOSYSTEM = int(os.environ.get('MAX_PER_ECOSYSTEM', '2'))  # Nới trần 2 mã/hệ sinh thái, áp dụng Split-Size (10% NAV/lệnh khi cùng hệ sinh thái)
-HARD_STOPLOSS_FLOOR = float(os.environ.get('HARD_STOPLOSS_FLOOR', '-0.10'))  # Biên dưới tuyệt đối cắt lỗ động (mã biến động mạnh tối đa -8.5%)
-ATR_STOPLOSS_MULTIPLIER = float(os.environ.get('ATR_STOPLOSS_MULTIPLIER', '2.5'))  # Hệ số ATR cho cắt lỗ động: max(FLOOR, -ATR_MULT * ATR_pct)
+ENABLE_DYNAMIC_PERCENTILE_AI = SETTINGS['ENABLE_DYNAMIC_PERCENTILE_AI']
+ENABLE_ASYMMETRIC_ATR_EXIT = SETTINGS['ENABLE_ASYMMETRIC_ATR_EXIT']
+# Mặc định bật bộ lọc độ dốc MA20 và chống mua đuổi.
+ENABLE_MA20_SLOPE_FILTER = SETTINGS['ENABLE_MA20_SLOPE_FILTER']
+ENABLE_ANTI_CHASE_FILTER = SETTINGS['ENABLE_ANTI_CHASE_FILTER']
+# Giữ literal dự phòng theo contract; SETTINGS đã nạp mặc định từ run_audit.
+MAX_PER_SECTOR = int(SETTINGS.get('MAX_PER_SECTOR', '2'))
+MAX_PER_ECOSYSTEM = SETTINGS['MAX_PER_ECOSYSTEM']
+# Ngưỡng ATR mặc định là max(-10%, -2.5 × ATR_pct).
+HARD_STOPLOSS_FLOOR = SETTINGS['HARD_STOPLOSS_FLOOR']
+ATR_STOPLOSS_MULTIPLIER = SETTINGS['ATR_STOPLOSS_MULTIPLIER']
+AI_PERCENTILE_FLOOR = SETTINGS['AI_PERCENTILE_FLOOR']
+AI_PERCENTILE_CAP = SETTINGS['AI_PERCENTILE_CAP']
 
 # ==========================================
 # CÁC HÀM TÍNH TOÁN CHỈ BÁO KỸ THUẬT
@@ -182,13 +191,14 @@ def calc_macd_hist(series, fast=12, slow=26, signal=9):
 # ==========================================
 # HÀM BÁO CÁO TELEGRAM (HỖ TRỢ CẢ TELEGRAM_* VÀ BOT_TOKEN/CHAT_ID)
 # ==========================================
-def send_telegram_msg(text_message):
+def send_telegram_msg(text_message, mode=None):
     import re
     token = os.environ.get('TELEGRAM_BOT_TOKEN') or os.environ.get('BOT_TOKEN')
     chat_id = os.environ.get('TELEGRAM_CHAT_ID') or os.environ.get('CHAT_ID')
-    mode_tag = os.environ.get('ENTRY_MODE', '').strip().upper()
-    if mode_tag and "SI?U RADAR VN30" in text_message and f"[{mode_tag}]" not in text_message:
-        text_message = text_message.replace("SI?U RADAR VN30", f"[{mode_tag}] SI?U RADAR VN30", 1)
+    mode_tag = (mode or ENTRY_MODE).upper()
+    title = "SIÊU RADAR VN30"
+    if title in text_message and f"[{mode_tag}]" not in text_message:
+        text_message = text_message.replace(title, f"[{mode_tag}] {title}", 1)
     safe_html = re.sub(r'<(?!/?(?:b|i|u|s|code|pre|a)\b)', '&lt;', text_message)
     if not token or not chat_id:
         print("\n[TELEGRAM PREVIEW]\n" + safe_html)
@@ -210,148 +220,23 @@ def send_telegram_msg(text_message):
 
 
 def fetch_ticker_data(symbol, n_bars=4500):
-    """
-    Tải dữ liệu chứng khoán OHLCV THẬT từ API hoặc thư mục local data/:
-    1. Local data/ directory (nếu đã chạy download_all_data.py) -> REAL_OHLC
-    2. DNSE Entrade API trực tiếp (Open, High, Low, Close, Volume thật, không cần key) -> REAL_OHLC
-    3. VNDirect DChart API -> REAL_OHLC
-    4. TCBS Public API -> REAL_OHLC
-    5. TradingView API -> REAL_OHLC
-    6. Fallback khẩn cấp từ markets_database10years.csv:
-       Ước lượng biên độ nến True Range chống phẳng nến -> Gắn nhãn SYNTHETIC_CLOSE_ONLY
-    """
-    global tv
-    now_ts = int(datetime.datetime.now().timestamp())
-    start_ts = int(datetime.datetime(2012, 1, 1).timestamp())
-
-    # 0. Nguồn 0: File CSV cục bộ từ thư mục data/ (chuẩn OHLCV do download_all_data.py tạo)
-    local_csv = os.path.join("data", f"{symbol}.csv")
-    if os.path.exists(local_csv):
-        try:
-            loc_df = pd.read_csv(local_csv)
-            if 'Date' in loc_df.columns and 'Close' in loc_df.columns and len(loc_df) > 50:
-                loc_df['Date'] = pd.to_datetime(loc_df['Date']).dt.tz_localize(None).dt.normalize()
-                required = ['Open', 'High', 'Low', 'Close', 'Volume']
-                if any(c not in loc_df.columns for c in required):
-                    raise ValueError(f'{local_csv}: missing real OHLCV columns')
-                for c in required:
-                    loc_df[c] = pd.to_numeric(loc_df[c], errors='coerce')
-                valid = loc_df.apply(lambda r: valid_bar(r.Open, r.High, r.Low, r.Close), axis=1)
-                if not valid.all() or loc_df['Volume'].isna().any() or (loc_df['Volume'] < 0).any():
-                    raise ValueError(f'{local_csv}: invalid OHLCV data')
-                loc_df['Data_Quality'] = 'REAL_OHLC'
-                loc_df['Data_Source'] = 'LOCAL_DATA_DIR'
-                return loc_df[['Date', 'Open', 'High', 'Low', 'Close', 'Volume', 'Data_Quality', 'Data_Source']].drop_duplicates(subset=['Date'], keep='last').sort_values('Date').reset_index(drop=True)
-        except Exception:
-            pass
-
+    """Ưu tiên CSV hợp lệ. Chế độ offline dừng trước mọi nguồn mạng."""
+    local = read_local_ohlcv(symbol)
+    if local is not None:
+        return local
     if QUANT_OFFLINE:
         return None
 
-    is_index = symbol.upper() in ['VNINDEX', 'VN30', 'VN100', 'VNXALL', 'HNX', 'HNX30', 'UPCOM']
-    entrade_endpoint = 'index' if is_index else 'stock'
-
-    # 1. Nguồn 1: DNSE Entrade API (Tốc độ cao, đầy đủ OHLCV 10-14 năm)
-    try:
-        url = f"https://services.entrade.com.vn/chart-api/v2/ohlcs/{entrade_endpoint}?from={start_ts}&to={now_ts}&symbol={symbol}&resolution=1D"
-        res = requests.get(url, headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'}, timeout=6)
-        if res.status_code == 200:
-            data = res.json()
-            if 't' in data and len(data['t']) > 50:
-                df = pd.DataFrame({
-                    'Date': pd.to_datetime(data['t'], unit='s').tz_localize(None).normalize(),
-                    'Open': data['o'],
-                    'High': data['h'],
-                    'Low': data['l'],
-                    'Close': data['c'],
-                    'Volume': data.get('v', [0]*len(data['t']))
-                })
-                df['Data_Quality'] = 'REAL_OHLC'
-                df['Data_Source'] = 'DNSE_ENTRADE'
-                return df[['Date', 'Open', 'High', 'Low', 'Close', 'Volume', 'Data_Quality', 'Data_Source']].drop_duplicates(subset=['Date'], keep='last').sort_values('Date').reset_index(drop=True)
-    except Exception:
-        pass
-
-    # 2. Nguồn 2: VNDirect DChart API
-    try:
-        url = f"https://dchart-api.vndirect.com.vn/dchart/history?resolution=D&symbol={symbol}&from={start_ts}&to={now_ts}"
-        res = requests.get(url, headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'}, timeout=6)
-        if res.status_code == 200:
-            data = res.json()
-            if data.get('s') == 'ok' and len(data.get('t', [])) > 50:
-                df = pd.DataFrame({
-                    'Date': pd.to_datetime(data['t'], unit='s').tz_localize(None).normalize(),
-                    'Open': data['o'],
-                    'High': data['h'],
-                    'Low': data['l'],
-                    'Close': data['c'],
-                    'Volume': data.get('v', [0]*len(data['t']))
-                })
-                df['Data_Quality'] = 'REAL_OHLC'
-                df['Data_Source'] = 'VNDIRECT'
-                return df[['Date', 'Open', 'High', 'Low', 'Close', 'Volume', 'Data_Quality', 'Data_Source']].drop_duplicates(subset=['Date'], keep='last').sort_values('Date').reset_index(drop=True)
-    except Exception:
-        pass
-
-    # 3. Nguồn 3: TCBS Public API
-    try:
-        api_type = 'index' if is_index else 'stock'
-        url = f"https://apipubaws.tcbs.com.vn/stock-insight/v1/stock/bars-long-term?ticker={symbol}&type={api_type}&resolution=D&from={start_ts}&to={now_ts}"
-        res = requests.get(url, headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'}, timeout=6)
-        if res.status_code == 200:
-            data = res.json().get('data', [])
-            if len(data) > 50:
-                df = pd.DataFrame(data)
-                df.rename(columns={'tradingDate': 'Date', 'open': 'Open', 'high': 'High', 'low': 'Low', 'close': 'Close', 'volume': 'Volume'}, inplace=True)
-                df['Date'] = pd.to_datetime(df['Date']).dt.tz_localize(None).dt.normalize()
-                df['Data_Quality'] = 'REAL_OHLC'
-                df['Data_Source'] = 'TCBS'
-                return df[['Date', 'Open', 'High', 'Low', 'Close', 'Volume', 'Data_Quality', 'Data_Source']].drop_duplicates(subset=['Date'], keep='last').sort_values('Date').reset_index(drop=True)
-    except Exception:
-        pass
-
-    # 4. Nguồn 4: TradingView (Phương án dự phòng)
-    if not QUANT_OFFLINE and Interval is not None:
+    for source, url in ohlcv_sources(symbol):
         try:
-            if tv is None:
-                tv = TvDatafeed()
-            df = tv.get_hist(symbol=symbol, exchange='HOSE', interval=Interval.in_daily, n_bars=n_bars)
-            if df is not None and len(df) > 50:
-                df = df.reset_index()
-                df.rename(columns={'datetime': 'Date', 'open': 'Open', 'high': 'High', 'low': 'Low', 'close': 'Close', 'volume': 'Volume'}, inplace=True)
-                df['Date'] = pd.to_datetime(df['Date']).dt.tz_localize(None).dt.normalize()
-                df['Data_Quality'] = 'REAL_OHLC'
-                df['Data_Source'] = 'TRADINGVIEW'
-                return df[['Date', 'Open', 'High', 'Low', 'Close', 'Volume', 'Data_Quality', 'Data_Source']].drop_duplicates(subset=['Date'], keep='last').sort_values('Date').reset_index(drop=True)
-        except Exception:
-            pass
-
-    # Fallback khẩn cấp nếu mất mạng: CSV
-    if symbol.upper() == 'VNINDEX' and os.path.exists('data/markets_database10years.csv'):
-        try:
-            print("   ⚠️ CẢNH BÁO: Tải API thất bại, buộc đọc VNINDEX từ data/markets_database10years.csv!")
-            csv_df = pd.read_csv('data/markets_database10years.csv')
-            if 'VNINDEX' in csv_df.columns:
-                c_df = csv_df[['Date', 'VNINDEX', 'VN_VOLUME']].dropna(subset=['VNINDEX']).copy()
-                c_df['Date'] = pd.to_datetime(c_df['Date']).dt.tz_localize(None).dt.normalize()
-                c_df.rename(columns={'VNINDEX': 'Close', 'VN_VOLUME': 'Volume'}, inplace=True)
-                # BẮT BUỘC: Sắp xếp Date tăng dần trước mọi phép tính thời gian (tránh nhìn trước tương lai khi file gốc xếp giảm dần)
-                c_df = c_df.drop_duplicates(subset=['Date'], keep='last').sort_values('Date').reset_index(drop=True)
-                
-                # Tái tạo biên độ dao động nến dựa trên độ biến động lịch sử để không làm phẳng nến
-                # Phẳng nến (High == Low == Close) sẽ làm sai lệch nghiêm trọng chỉ báo ATR và ADX
-                daily_vol = c_df['Close'].pct_change().abs().rolling(20, min_periods=5).mean().fillna(0.012)
-                c_df['High'] = c_df['Close'] * (1.0 + 0.6 * daily_vol)
-                c_df['Low'] = c_df['Close'] * (1.0 - 0.6 * daily_vol)
-                c_df['Open'] = c_df['Close'].shift(1).fillna(c_df['Close'])
-                c_df['Data_Quality'] = 'SYNTHETIC_CLOSE_ONLY'
-                c_df['Data_Source'] = 'MARKETS_DB_CSV'
-                print("   ℹ️ Đã gắn nhãn 'SYNTHETIC_CLOSE_ONLY' và ước lượng True Range cho VN-Index (tránh phẳng nến).")
-                return c_df[['Date', 'Open', 'High', 'Low', 'Close', 'Volume', 'Data_Quality', 'Data_Source']].drop_duplicates(subset=['Date'], keep='last').sort_values('Date').reset_index(drop=True)
-        except Exception:
-            pass
-
-    return None
+            response = requests.get(url, headers=HTTP_HEADERS, timeout=6)
+            if response.status_code != 200:
+                logging.warning('%s: %s HTTP %s', symbol, source, response.status_code)
+                continue
+            return decode_ohlcv(response.json(), source)
+        except (requests.RequestException, KeyError, ValueError, TypeError, OverflowError) as exc:
+            logging.warning('Cannot load %s from %s: %s', symbol, source, exc)
+    return fallback_ohlcv(symbol, n_bars)
 
 
 # ==========================================
@@ -374,7 +259,7 @@ def run_ai_quant_system(
     ai_dict,
     loaded_tickers,
     backtest_start_date=None,
-    initial_capital=100_000_000.0,
+    initial_capital=DEFAULT_INITIAL_CAPITAL,
     max_per_sector=None,
     max_per_ecosystem=None,
     enable_dynamic_percentile_ai=ENABLE_DYNAMIC_PERCENTILE_AI,
@@ -386,9 +271,13 @@ def run_ai_quant_system(
     entry_mode=ENTRY_MODE,
     decision_log=None,
     additional_slippage=0.0,
-    excluded_entries=()
+    excluded_entries=(),
+    ai_percentile_floor=AI_PERCENTILE_FLOOR,
+    ai_percentile_cap=AI_PERCENTILE_CAP,
 ):
     policy = get_policy(entry_mode)
+    if 'Data_Quality' in df_clean:
+        require_real_ohlcv(df_clean, 'VNINDEX')
     enable_ma20_slope_filter = enable_ma20_slope_filter or policy.index_slopes
     excluded_entries = frozenset(excluded_entries)
 
@@ -414,8 +303,6 @@ def run_ai_quant_system(
         stocks_ai_scores[ticker_col] = [ticker_scores.get(d.strftime('%Y-%m-%d'), np.nan) for d in backtest['Date']]
     
     MAX_SLOTS = 5                         # Tối đa 5 vị thế (20% NAV / slot tiêu chuẩn)
-    MAX_PER_SECTOR = max_per_sector       # Khóa trần ngành: Nới lên 2 mã, nhưng chia đôi tỷ trọng (Split-Size 10% NAV)
-    MAX_PER_ECOSYSTEM = max_per_ecosystem # Khóa trần hệ sinh thái: Nới lên 2 mã, nhưng chia đôi tỷ trọng (Split-Size 10% NAV)
     if not 0 <= additional_slippage < 0.10:
         raise ValueError('Additional slippage must be in [0, 0.10)')
     BUY_FRICTION = 0.0065 + additional_slippage  # Phí mua và trượt giá.
@@ -425,8 +312,6 @@ def run_ai_quant_system(
     MIN_HOLD_DAYS = 3                  # Chu kỳ T+2.5 (mua Open ngày t, bán sớm nhất Open ngày t+3)
     
     AI_THRESHOLD = 0.60                # Ngưỡng AI Score chọn lọc cao cấp (Lọc bỏ bẫy Breakout phân khúc 0.55-0.59)
-    AI_PERCENTILE_FLOOR = float(os.environ.get('AI_PERCENTILE_FLOOR', '0.55'))  # Sàn ngưỡng percentile động (có thể chỉnh qua env var)
-    AI_PERCENTILE_CAP = float(os.environ.get('AI_PERCENTILE_CAP', '0.60'))      # Trần ngưỡng percentile động
     VOL_BREAKOUT_RATIO = 1.2           # Volume đột biến >= 1.2x MA20 (Nhạy bén bắt trúng chân sóng lớn)
     ADX_MIN = 18                       # Bắt xu hướng thị trường ADX > 18
     MAX_BUYS_PER_DAY = 2               # Tối đa 2 lệnh mua / ngày (Giải ngân phân lớp)
@@ -438,14 +323,14 @@ def run_ai_quant_system(
     PROFIT_PROTECTION_DROP = 0.08      # Rớt 8% từ đỉnh thì chốt toàn bộ vị thế
     PROFIT_PROTECTION_FLOOR = 0.02     # Sàn bảo vệ vốn/lãi tối thiểu +2%
     MA20_PROFIT_EXIT = 0.10            # Thủng MA20 chốt lãi khi đã có đệm > 10%
-    HARD_STOPLOSS_FLOOR = hard_stoploss_floor    # Biên dưới tuyệt đối cắt lỗ động (mã biến động mạnh tối đa -8.5%)
+    HARD_STOPLOSS_FLOOR = hard_stoploss_floor    # Sàn ngưỡng kích hoạt, mặc định -10%
     ATR_STOPLOSS_MULT = atr_stoploss_multiplier  # Hệ số ATR cho cắt lỗ động
     PORTFOLIO_MDD_LIMIT = -0.18        # Portfolio Stop: Tổng NAV giảm 18% từ đỉnh chu kỳ -> bán hết
     
     def calc_dynamic_stoploss(ticker, d):
         """
         Cắt lỗ động theo ATR từng mã: max(FLOOR, -ATR_MULT * ATR_pct)
-        - Mã biến động mạnh (ATR_pct cao): biên thở tới HARD_STOPLOSS_FLOOR (-8.5%)
+        - Mã biến động mạnh (ATR_pct cao) dùng sàn HARD_STOPLOSS_FLOOR (mặc định -10%)
         - Mã hiền lành (ATR_pct thấp): tự siết chặt quanh -5% đến -6%
         - Fallback -6.5% nếu thiếu dữ liệu ATR
         """
@@ -475,10 +360,23 @@ def run_ai_quant_system(
     def position_slot_weight(pos):
         return 0.5 if pos.get('is_split_size', False) else 1.0
 
+    def reference_close(ticker, prior_date, *, log_date=None):
+        # Giá gần nhất là đại diện bảo thủ, không phải giá tham chiếu đã điều chỉnh.
+        # Khi thiếu dữ liệu qua kỳ ngừng giao dịch, không tự giả định lệnh khớp.
+        if prior_date is not None and ticker in stocks_close.columns and prior_date in stocks_close.index:
+            price = stocks_close.at[prior_date, ticker]
+            if valid_prices(price):
+                return price
+        last_price = held[ticker].get('last_price')
+        fallback = last_price if valid_prices(last_price) else held[ticker]['buy_price']
+        if log_date is not None:
+            record(log_date, ticker, 'sell_open', 'fallback_reference', Reference=float(fallback))
+        return fallback
+
     def get_stock_valuation_at_open(curr_date, bar_i):
         """
         Định giá danh mục cổ phiếu tại thời điểm đầu phiên (Open[t]).
-        BẮT BUỘC: Tra cứu theo ngày Date thực tế (Close[t-1] - Giá tham chiếu HOSE phiên t).
+        Tra cứu theo Date thực tế, dùng Close[t-1] làm đại diện khi có dữ liệu.
         TUYỆT ĐỐI KHÔNG dùng chỉ số bar_i của backtest để iloc trên stocks_close (tránh lệch 10 năm về 2012).
         """
         total = 0.0
@@ -489,13 +387,7 @@ def run_ai_quant_system(
             prev_d = df_clean['Date'].iloc[clean_matches[0] - 1] if len(clean_matches) > 0 and clean_matches[0] > 0 else None
 
         for k, pos in held.items():
-            ref_p = None
-            if prev_d is not None and k in stocks_close.columns and prev_d in stocks_close.index:
-                val = stocks_close.at[prev_d, k]
-                if pd.notna(val) and val > 0:
-                    ref_p = val
-            if ref_p is None:
-                ref_p = pos.get('last_price', pos['buy_price'])
+            ref_p = reference_close(k, prev_d)
             total += pos['qty'] * (ref_p * 1000.0)
         return total
 
@@ -506,7 +398,7 @@ def run_ai_quant_system(
         """
         total = 0.0
         for k, pos in held.items():
-            curr_p = stocks_close.at[d, k] if (k in stocks_close.columns and pd.notna(stocks_close.at[d, k]) and stocks_close.at[d, k] > 0) else pos.get('last_price', pos['buy_price'])
+            curr_p = reference_close(k, d)
             total += pos['qty'] * (curr_p * 1000.0)
         return total
 
@@ -530,27 +422,30 @@ def run_ai_quant_system(
         # -------------------------------------------------------------
         # (A) KHỚP LỆNH BÁN CHỜ TẠI OPEN[t]
         if pending_sells:
-            sells_executed = []
+            sells_resolved = set()
+            pending_sells = list(merge_pending_sells(pending_sells).items())
             for c, reason in pending_sells:
                 if c in held:
                     # BẮT BUỘC: Khớp tại Open[t]. TUYỆT ĐỐI KHÔNG fallback về Close[t] cùng ngày (chống nhìn trước tương lai)
-                    open_p = stocks_open.at[date, c] if (c in stocks_open.columns and pd.notna(stocks_open.at[date, c]) and stocks_open.at[date, c] > 0) else np.nan
-                    if pd.isna(open_p) or open_p <= 0:
+                    open_p = stocks_open.at[date, c] if c in stocks_open.columns else np.nan
+                    if not valid_prices(open_p):
+                        record(date, c, 'sell_open', 'missing_open')
                         continue  # Tạm ngừng giao dịch hoặc thiếu Open -> Giữ lại lệnh bán cho phiên tiếp theo
                     
-                    ref_close = stocks_close.at[known_date, c] if known_date is not None else held[c]['buy_price']
+                    ref_close = reference_close(c, known_date, log_date=date)
                     if opening_sell_price(open_p, ref_close) is None:
                         record(date, c, 'sell_open', 'defer_near_limit_down')
                         continue
 
                     # RÀNG BUỘC LÔ CHẴN 100 CỔ PHIẾU HOSE KHI BÁN HẠ 50% TỶ TRỌNG
                     shares_held = int(held[c]['qty'])
-                    if 'Hoán đổi 50% tỷ trọng' in reason:
+                    if reason == LEADER_SALE:
                         sell_qty = (shares_held // 2 // 100) * 100
                         rem_qty = shares_held - sell_qty
                         if sell_qty < 100 or rem_qty < 100:
                             # Không đủ để chia đôi thành 2 lô chẵn 100: Hủy cờ rebalance, giữ nguyên vị thế
                             held[c]['rebalance_for_leader'] = False
+                            sells_resolved.add(c)
                             continue
                         is_partial_leader_rebalance = True
                     else:
@@ -599,7 +494,7 @@ def run_ai_quant_system(
                         })
                         del held[c]
                         
-                    sells_executed.append((c, reason))
+                    sells_resolved.add(c)
                     
                     rem_stock_val = get_stock_valuation_at_open(date, i)
                     trade_nav = cash + rem_stock_val
@@ -622,7 +517,7 @@ def run_ai_quant_system(
                         'AI_Score': None
                     })
             
-            pending_sells = [(c, r) for c, r in pending_sells if (c, r) not in sells_executed and c in held]
+            pending_sells = [(c, r) for c, r in pending_sells if c not in sells_resolved and c in held]
 
         # (B) KHỚP LỆNH MUA CHỜ TẠI OPEN[t] THEO LÔ CHẴN 100 CỔ PHIẾU HOSE
         if pending_buys:
@@ -650,18 +545,16 @@ def run_ai_quant_system(
                 # Mặc định 1 mã/ngành (và 1 mã/HST); chỉ mở mã thứ 2 khi là Leader Upgrade từ ATC
                 cand_sec = SECTOR_MAP.get(c, 'OTHER')
                 cand_eco = ECOSYSTEM_MAP.get(c, c)
-                sec_cap_limit = MAX_PER_SECTOR
-                eco_cap_limit = MAX_PER_ECOSYSTEM
                 current_sec_count = sum(1 for h in held if SECTOR_MAP.get(h, 'OTHER') == cand_sec)
                 current_eco_count = sum(1 for h in held if ECOSYSTEM_MAP.get(h, h) == cand_eco)
-                if current_sec_count >= sec_cap_limit or current_eco_count >= eco_cap_limit:
+                if current_sec_count >= max_per_sector or current_eco_count >= max_per_ecosystem:
                     continue
                 if (current_sec_count >= 1 or current_eco_count >= 1) and not cand.get('is_leader_upgrade', False):
                     continue
 
                 # BẮT BUỘC: Khớp tại Open[t]. TUYỆT ĐỐI KHÔNG fallback về Close[t] cùng ngày
-                open_p = stocks_open.at[date, c] if (c in stocks_open.columns and pd.notna(stocks_open.at[date, c]) and stocks_open.at[date, c] > 0) else np.nan
-                if pd.isna(open_p) or open_p <= 0:
+                open_p = stocks_open.at[date, c] if c in stocks_open.columns else np.nan
+                if not valid_prices(open_p):
                     continue  # Bỏ qua / Hủy lệnh nếu không có giá Open hợp lệ (không fallback về Close[t])
                 
                 reject = open_rejection(policy, open_p, cand.get('signal_close'),
@@ -687,6 +580,8 @@ def run_ai_quant_system(
                     is_leader_upgrade = False
                     rebalance_targets = []
                 elif is_leader_upgrade:
+                    # Leader mới có tối đa 1 slot (20% NAV). Sau khi bán một nửa,
+                    # mã cũ còn 0.5 slot (khoảng 10% NAV nếu ban đầu đủ 1 slot).
                     slot_multiplier = 1.0
                     is_split_pos = False
                 else:
@@ -771,7 +666,7 @@ def run_ai_quant_system(
             held[c]['hold_days'] += 1
 
         # KIỂM TRA HARD STOP-LOSS ĐỘNG THEO ATR TRONG PHIÊN (SAU KHI ĐỦ T+2.5):
-        # Ngưỡng cắt lỗ = max(-8.5%, -2.2 * ATR_pct) — mã hiền tự siết chặt, mã mạnh có biên thở rộng
+        # Ngưỡng cắt lỗ mặc định = max(-10%, -2.5 * ATR_pct).
         # Stop đặt từ phiên trước; gap có thể làm lỗ vượt ngưỡng kích hoạt.
         intraday_stopped = []
         for c in list(held.keys()):
@@ -800,9 +695,9 @@ def run_ai_quant_system(
                             stop_action = stop_reason
                 curr_l = stocks_low.at[date, f'{c}_L'] if f'{c}_L' in stocks_low.columns else np.nan
                 curr_h = stocks_high.at[date, f'{c}_H'] if f'{c}_H' in stocks_high.columns else np.nan
-                curr_c = stocks_close.at[date, c]
-                open_p = stocks_open.at[date, c]
-                ref_close = stocks_close.at[known_date, c] if known_date is not None else buy_p
+                curr_c = stocks_close.at[date, c] if c in stocks_close.columns else np.nan
+                open_p = stocks_open.at[date, c] if c in stocks_open.columns else np.nan
+                ref_close = reference_close(c, known_date)
                 exec_price = stop_fill_price(open_p, curr_h, curr_l, curr_c, ref_close,
                                              stop_threshold_price,
                                              settlement_day=held[c]['hold_days'] == MIN_HOLD_DAYS)
@@ -870,14 +765,14 @@ def run_ai_quant_system(
         for c in held:
             curr_p = stocks_close.at[date, c] if c in stocks_close.columns else np.nan
             curr_h = stocks_high.at[date, f'{c}_H'] if f'{c}_H' in stocks_high.columns else curr_p
-            if pd.notna(curr_h) and curr_h > 0:
+            if valid_prices(curr_h):
                 held[c]['highest'] = max(held[c].get('highest', curr_h), curr_h)
-            if pd.notna(curr_p) and curr_p > 0:
+            if valid_prices(curr_p):
                 held[c]['last_price'] = curr_p
 
             # Theo dõi số phiên liên tiếp đóng cửa dưới MA20 (phục vụ Asymmetric Exit)
             ma20_c = stocks_ma20.at[date, c] if c in stocks_ma20.columns else np.nan
-            if pd.notna(curr_p) and pd.notna(ma20_c) and curr_p < ma20_c:
+            if valid_prices(curr_p, ma20_c) and curr_p < ma20_c:
                 held[c]['consecutive_below_ma20'] = held[c].get('consecutive_below_ma20', 0) + 1
             else:
                 held[c]['consecutive_below_ma20'] = 0
@@ -936,8 +831,8 @@ def run_ai_quant_system(
         # =============================================================
         # CÔNG TẮC VĨ MÔ THÍCH ỨNG: BỘ LỌC THOÁT MA100 CHUẨN XÁC
         # 1. Gỡ bỏ hoàn toàn điều kiện "chớm gãy MA100" gây bẫy whipsaw
-        # 2. Chỉ thanh lý theo Macro khi VN-Index thủng 1.5% trong 2 phiên liên tiếp
-        # 3. Tuyệt đối KHÔNG bán tháo cổ phiếu có lãi đệm >= +3% theo Macro
+        # 2. Xác nhận theo hai phiên, sàn Keltner hoặc cú giảm sâu dưới MA100.
+        # 3. Miễn bán theo Macro nếu lãi đệm >= 5% (3% khi tắt Asymmetric Exit).
         # =============================================================
         two_day_deep_breakdown = (idx < market_ma100 * 0.985) and (prev_idx < prev_ma100 * 0.985) # Thủng 1.5% 2 phiên liên tiếp
         hard_keltner_breakdown = (idx < macro_floor)                                             # Rơi tự do thủng sàn Keltner
@@ -946,159 +841,110 @@ def run_ai_quant_system(
         is_confirmed_macro_breakdown = two_day_deep_breakdown or hard_keltner_breakdown or flash_crash_breakdown
 
         # (A) QUÉT TÍN HIỆU BÁN ĐỂ KHỚP TẠI OPEN PHIÊN MAI
-        already_pending_sells = {item[0] for item in pending_sells}
+        # Mỗi mã giữ một lệnh. Bán toàn bộ thay trực tiếp lệnh Leader chưa khớp.
+        sell_orders = merge_pending_sells(pending_sells)
+        pending_full_sells = {tick for tick, reason in sell_orders.items() if reason != LEADER_SALE}
+        portfolio_stop = portfolio_dd <= PORTFOLIO_MDD_LIMIT
+        index_below_ma20 = valid_prices(market_ma20) and idx < market_ma20
 
-        # BỘ NGẮT MẠCH CẮT LỖ ĐỘNG THEO ATR TỪNG MÃ:
-        # Ưu tiên cao nhất cho mọi vị thế đã đủ T+2.5, chặn đứng triệt để các khoản lỗ đuôi trái (fat-tail losses)
-        for c in list(held.keys()):
-            if held[c]['hold_days'] >= MIN_HOLD_DAYS and c not in already_pending_sells:
-                c_p = stocks_close.at[date, c] if c in stocks_close.columns else np.nan
-                if pd.notna(c_p) and c_p > 0:
-                    b_p = held[c]['buy_price']
-                    p_margin = (c_p - b_p) / b_p
-                    dyn_sl = calc_dynamic_stoploss(c, date)
-                    if p_margin <= dyn_sl:
-                        pending_sells.append((c, f'SELL (Cắt lỗ động ATR {dyn_sl*100:.1f}%)'))
-                        already_pending_sells.add(c)
-
-        if portfolio_dd <= -0.18 and len(held) > 0:
-            # CẦU DAO PORTFOLIO STOP: Tổng NAV sụt 18% từ đỉnh chu kỳ -> Bán toàn bộ
-            for c in list(held.keys()):
-                if held[c]['hold_days'] >= MIN_HOLD_DAYS and c not in already_pending_sells:
-                    pending_sells.append((c, 'SELL (Portfolio Stop -18%)'))
-
-        elif is_confirmed_macro_breakdown and len(held) > 0:
-            # SẬP DỨT KHOÁT: Đóng cửa dưới MA100*0.985 2 phiên hoặc gãy sàn Keltner!
-            # Đánh dấu phiên bán tháo Macro để kích hoạt Cooldown 10 phiên không mua lại
-            last_macro_exit_bar = i
-
-            for c in list(held.keys()):
-                if held[c]['hold_days'] < MIN_HOLD_DAYS or c in already_pending_sells:
+        for c, pos in held.items():
+            if pos['hold_days'] < MIN_HOLD_DAYS or c in pending_full_sells:
+                continue
+            curr_price = stocks_close.at[date, c] if c in stocks_close.columns else np.nan
+            buy_price = pos['buy_price']
+            profit_margin = (curr_price - buy_price) / buy_price if valid_prices(curr_price) else None
+            plan = plan_priority_exit(
+                profit_margin=profit_margin, stop=calc_dynamic_stoploss(c, date),
+                member=c in active_vn30, portfolio_stop=portfolio_stop,
+                macro_breakdown=is_confirmed_macro_breakdown, asymmetric=enable_asymmetric_atr_exit,
+                rebalance=pos.get('rebalance_for_leader', False), qty=pos['qty'])
+            pos['rebalance_for_leader'] = plan.keep_rebalance
+            if plan.reason:
+                sell_orders[c] = plan.reason
+                if plan.starts_cooldown:
+                    # Đếm từ ATC phát lệnh mới, không gia hạn mỗi ngày bị hoãn khớp.
+                    last_macro_exit_bar = i
+                    record(date, c, 'macro_exit', 'cooldown_started', Order=plan.reason)
+                if plan.reason != LEADER_SALE:
                     continue
-                curr_price = stocks_close.at[date, c] if c in stocks_close.columns else np.nan
-                if pd.isna(curr_price) or curr_price <= 0:
-                    continue
+            if profit_margin is None or is_confirmed_macro_breakdown:
+                continue
 
-                buy_price = held[c]['buy_price']
-                profit_margin = (curr_price - buy_price) / buy_price
+            # Nhánh thoát toàn bộ theo đỉnh/MA vẫn có thể thay lệnh hoán đổi 50%.
 
-                # BẢO VỆ VỊ THẾ CÓ LÃI ĐỆM:
-                # Nếu bật Asymmetric Exit: vị thế lãi >= +5% KHÔNG bán hoảng loạn theo Macro!
-                # Nếu không bật: giữ ngưỡng cũ (+3%)
-                cushion_threshold = 0.05 if enable_asymmetric_atr_exit else 0.03
-                if profit_margin >= cushion_threshold:
-                    continue
+            peak_margin = (pos['highest'] - buy_price) / buy_price
+            ma20_c = stocks_ma20.at[date, c] if c in stocks_ma20.columns else np.nan
+            ma50_c = stocks_ma50.at[date, c] if c in stocks_ma50.columns else np.nan
+            consec_below = pos.get('consecutive_below_ma20', 0)
 
-                # Chỉ cắt các vị thế đang lỗ, hòa hoặc lãi mỏng
-                pending_sells.append((c, 'SELL (Cắt Macro gãy MA100)'))
+            atr_c = stocks_atr.at[date, c] if (stocks_atr is not None and c in stocks_atr.columns) else np.nan
+            atr_pct = (atr_c / curr_price) if valid_prices(atr_c) else 0.03
 
-        else:
-            # THỊ TRƯỜNG BÌNH THƯỜNG (HOẶC CHƯA XÁC NHẬN SẬP DỨT KHOÁT):
-            index_below_ma20 = (pd.notna(market_ma20) and idx < market_ma20)
+            if enable_asymmetric_atr_exit:
+                if peak_margin >= SUPER_WINNER_PEAK:
+                    super_drop = max(SUPER_WINNER_DROP, 2.5 * atr_pct)
+                    if curr_price < (pos['highest'] * (1.0 - super_drop)):
+                        sell_orders[c] = 'SELL (Trailing Stop chốt siêu cổ)'
+                    elif profit_margin <= 0.05:
+                        sell_orders[c] = 'SELL (Khóa lãi sàn bảo vệ +5%)'
+                    elif pd.notna(ma50_c) and curr_price < ma50_c:
+                        sell_orders[c] = 'SELL (Gãy MA50 chốt lời sóng lớn)'
+                    elif consec_below >= 2:
+                        sell_orders[c] = 'SELL (Xác nhận 2 phiên thủng MA20 chốt siêu cổ)'
 
-            for c in list(held.keys()):
-                if held[c]['hold_days'] < MIN_HOLD_DAYS or c in already_pending_sells:
-                    continue
-                curr_price = stocks_close.at[date, c] if c in stocks_close.columns else np.nan
-                if pd.isna(curr_price) or curr_price <= 0:
-                    continue
+                # Vị thế có lãi đỉnh từ 10% đến dưới 20%.
+                # Kích hoạt Trailing Stop & Sàn khóa lãi +2% bảo vệ thành quả
+                elif peak_margin >= PROFIT_PROTECTION_PEAK:
+                    standard_drop = max(PROFIT_PROTECTION_DROP, 2.5 * atr_pct)
+                    if curr_price < (pos['highest'] * (1.0 - standard_drop)):
+                        sell_orders[c] = 'SELL (Trailing Stop ATR chốt lời)'
+                    elif profit_margin <= PROFIT_PROTECTION_FLOOR:
+                        sell_orders[c] = 'SELL (Khóa bảo vệ vốn +2%)'
+                    elif consec_below >= 2:
+                        sell_orders[c] = 'SELL (Xác nhận 2 phiên thủng MA20 bảo toàn lãi)'
 
-                buy_price = held[c]['buy_price']
-                profit_margin = (curr_price - buy_price) / buy_price
-                peak_margin = (held[c]['highest'] - buy_price) / buy_price
-                ma20_c = stocks_ma20.at[date, c] if c in stocks_ma20.columns else np.nan
-                ma50_c = stocks_ma50.at[date, c] if c in stocks_ma50.columns else np.nan
-                consec_below = held[c].get('consecutive_below_ma20', 0)
+                # Vị thế lãi từ 5% và đỉnh chưa chạm 10%.
+                # Cho cổ phiếu không gian co lắc; chỉ bán khi xác nhận 2 phiên thủng MA20
+                elif profit_margin >= 0.05:
+                    if consec_below >= 2:
+                        sell_orders[c] = 'SELL (Xác nhận 2 phiên thủng MA20 bảo toàn lãi)'
 
-                atr_c = stocks_atr.at[date, c] if (stocks_atr is not None and c in stocks_atr.columns) else np.nan
-                atr_pct = (atr_c / curr_price) if (pd.notna(atr_c) and curr_price > 0) else 0.03
-
-                # LÝ DO 1: Rời rổ VN30
-                if c not in active_vn30:
-                    pending_sells.append((c, 'SELL (Rời rổ VN30)'))
-
-                # LÝ DO 2: HOÁN ĐỔI TỶ TRỌNG CHO LEADER MỚI BỨT PHÁ (LEADER REBALANCE)
-                elif held[c].get('rebalance_for_leader', False) and held[c]['hold_days'] >= MIN_HOLD_DAYS and profit_margin < 0.10:
-                    shares_held = int(held[c]['qty'])
-                    can_split_lot = ((shares_held // 2 // 100) * 100 >= 100) and (shares_held - ((shares_held // 2 // 100) * 100) >= 100)
-                    if can_split_lot:
-                        pending_sells.append((c, 'SELL (Hoán đổi 50% tỷ trọng cho Leader)'))
-                    held[c]['rebalance_for_leader'] = False
-
-                # GIẢI PHÁP 3: THOÁT VỊ THẾ BẤT ĐỐI XỨNG (ASYMMETRIC EXIT RULES)
-                elif enable_asymmetric_atr_exit:
-                    dyn_sl = calc_dynamic_stoploss(c, date)
-                    # 1. Cắt lỗ động theo ATR (dứt khoát bảo vệ vốn)
-                    if profit_margin <= dyn_sl:
-                        pending_sells.append((c, f'SELL (Cắt lỗ động ATR {dyn_sl*100:.1f}%)'))
-
-                    # 2. SIÊU CỔ PHIẾU (LÃI ĐỈNH >= 20%):
-                    # Duy trì trạng thái bảo vệ theo đỉnh; không bao giờ bị rơi rụng nhánh khi lãi giảm
-                    elif peak_margin >= SUPER_WINNER_PEAK:
-                        super_drop = max(SUPER_WINNER_DROP, 2.5 * atr_pct)
-                        if curr_price < (held[c]['highest'] * (1.0 - super_drop)):
-                            pending_sells.append((c, 'SELL (Trailing Stop chốt siêu cổ)'))
-                        elif profit_margin <= 0.05:
-                            pending_sells.append((c, 'SELL (Khóa lãi sàn bảo vệ +5%)'))
-                        elif pd.notna(ma50_c) and curr_price < ma50_c:
-                            pending_sells.append((c, 'SELL (Gãy MA50 chốt lời sóng lớn)'))
-                        elif consec_below >= 2:
-                            pending_sells.append((c, 'SELL (Xác nhận 2 phiên thủng MA20 chốt siêu cổ)'))
-
-                    # 3. VỊ THẾ LÃI KHÁ (LÃI ĐỈNH 10% - 20%):
-                    # Kích hoạt Trailing Stop & Sàn khóa lãi +2% bảo vệ thành quả
-                    elif peak_margin >= PROFIT_PROTECTION_PEAK:
-                        standard_drop = max(PROFIT_PROTECTION_DROP, 2.5 * atr_pct)
-                        if curr_price < (held[c]['highest'] * (1.0 - standard_drop)):
-                            pending_sells.append((c, 'SELL (Trailing Stop ATR chốt lời)'))
-                        elif profit_margin <= PROFIT_PROTECTION_FLOOR:
-                            pending_sells.append((c, 'SELL (Khóa bảo vệ vốn +2%)'))
-                        elif consec_below >= 2:
-                            pending_sells.append((c, 'SELL (Xác nhận 2 phiên thủng MA20 bảo toàn lãi)'))
-
-                    # 4. VỊ THẾ CÓ LÃI ĐỆM (5% - 10%, đỉnh chưa chạm 10%):
-                    # Cho cổ phiếu không gian co lắc; chỉ bán khi xác nhận 2 phiên thủng MA20
-                    elif profit_margin >= 0.05:
-                        if consec_below >= 2:
-                            pending_sells.append((c, 'SELL (Xác nhận 2 phiên thủng MA20 bảo toàn lãi)'))
-
-                    # 5. VỊ THẾ LÃI MỎNG HOẶC LỖ (< +5%): Cắt nhanh bảo vệ vốn
-                    else:
-                        if index_below_ma20 and pd.notna(ma20_c) and curr_price < ma20_c:
-                            pending_sells.append((c, 'SELL (Thị trường dưới MA20 cắt vị thế yếu)'))
-                        elif pd.notna(ma20_c) and curr_price < ma20_c and profit_margin <= 0:
-                            pending_sells.append((c, 'SELL (Thủng MA20 cắt lỗ nhanh)'))
-                        elif pd.notna(ma20_c) and curr_price < ma20_c and consec_below >= 2:
-                            pending_sells.append((c, 'SELL (2 phiên dưới MA20 cắt vị thế mỏng)'))
-
-                # NẾU TẮT ASYMMETRIC EXIT: DÙNG LOGIC GỐC
+                # Vị thế lãi dưới 5% hoặc đang lỗ.
                 else:
-                    dyn_sl = calc_dynamic_stoploss(c, date)
-                    if profit_margin <= dyn_sl:
-                        pending_sells.append((c, f'SELL (Cắt lỗ động ATR {dyn_sl*100:.1f}%)'))
-                    elif peak_margin >= SUPER_WINNER_PEAK:
-                        drop_allowed = 0.06 if index_below_ma20 else SUPER_WINNER_DROP
-                        if curr_price < (held[c]['highest'] * (1.0 - drop_allowed)):
-                            pending_sells.append((c, 'SELL (Trailing Stop chốt siêu cổ)'))
-                        elif pd.notna(ma50_c) and curr_price < ma50_c:
-                            pending_sells.append((c, 'SELL (Gãy MA50 chốt lời sóng lớn)'))
-                        elif index_below_ma20 and pd.notna(ma20_c) and curr_price < ma20_c and profit_margin >= 0.08:
-                            pending_sells.append((c, 'SELL (Thị trường dưới MA20 chốt siêu cổ)'))
-                        elif profit_margin <= 0.08:
-                            pending_sells.append((c, 'SELL (Khóa lãi sàn bảo vệ +8%)'))
-                    elif peak_margin >= PROFIT_PROTECTION_PEAK:
-                        drop_allowed = 0.05 if index_below_ma20 else PROFIT_PROTECTION_DROP
-                        if curr_price < (held[c]['highest'] * (1.0 - drop_allowed)):
-                            pending_sells.append((c, 'SELL (Trailing Stop chốt lời)'))
-                        elif pd.notna(ma20_c) and curr_price < ma20_c and (profit_margin >= 0.03 if index_below_ma20 else 0.05):
-                            pending_sells.append((c, 'SELL (Thủng MA20 bảo toàn lãi)'))
-                        elif profit_margin <= PROFIT_PROTECTION_FLOOR:
-                            pending_sells.append((c, 'SELL (Khóa bảo vệ vốn +2%)'))
-                    else:
-                        if index_below_ma20 and pd.notna(ma20_c) and curr_price < ma20_c:
-                            pending_sells.append((c, 'SELL (Thị trường dưới MA20 cắt vị thế yếu)'))
-                        elif pd.notna(ma20_c) and curr_price < ma20_c and profit_margin > MA20_PROFIT_EXIT:
-                            pending_sells.append((c, 'SELL (Thủng MA20 bảo toàn lãi)'))
+                    if index_below_ma20 and pd.notna(ma20_c) and curr_price < ma20_c:
+                        sell_orders[c] = 'SELL (Thị trường dưới MA20 cắt vị thế yếu)'
+                    elif pd.notna(ma20_c) and curr_price < ma20_c and profit_margin <= 0:
+                        sell_orders[c] = 'SELL (Thủng MA20 cắt lỗ nhanh)'
+                    elif pd.notna(ma20_c) and curr_price < ma20_c and consec_below >= 2:
+                        sell_orders[c] = 'SELL (2 phiên dưới MA20 cắt vị thế mỏng)'
+
+            # NẾU TẮT ASYMMETRIC EXIT: DÙNG LOGIC GỐC
+            else:
+                if peak_margin >= SUPER_WINNER_PEAK:
+                    drop_allowed = 0.06 if index_below_ma20 else SUPER_WINNER_DROP
+                    if curr_price < (pos['highest'] * (1.0 - drop_allowed)):
+                        sell_orders[c] = 'SELL (Trailing Stop chốt siêu cổ)'
+                    elif pd.notna(ma50_c) and curr_price < ma50_c:
+                        sell_orders[c] = 'SELL (Gãy MA50 chốt lời sóng lớn)'
+                    elif index_below_ma20 and pd.notna(ma20_c) and curr_price < ma20_c and profit_margin >= 0.08:
+                        sell_orders[c] = 'SELL (Thị trường dưới MA20 chốt siêu cổ)'
+                    elif profit_margin <= 0.08:
+                        sell_orders[c] = 'SELL (Khóa lãi sàn bảo vệ +8%)'
+                elif peak_margin >= PROFIT_PROTECTION_PEAK:
+                    drop_allowed = 0.05 if index_below_ma20 else PROFIT_PROTECTION_DROP
+                    if curr_price < (pos['highest'] * (1.0 - drop_allowed)):
+                        sell_orders[c] = 'SELL (Trailing Stop chốt lời)'
+                    elif pd.notna(ma20_c) and curr_price < ma20_c and (profit_margin >= 0.03 if index_below_ma20 else 0.05):
+                        sell_orders[c] = 'SELL (Thủng MA20 bảo toàn lãi)'
+                    elif profit_margin <= PROFIT_PROTECTION_FLOOR:
+                        sell_orders[c] = 'SELL (Khóa bảo vệ vốn +2%)'
+                else:
+                    if index_below_ma20 and pd.notna(ma20_c) and curr_price < ma20_c:
+                        sell_orders[c] = 'SELL (Thị trường dưới MA20 cắt vị thế yếu)'
+                    elif pd.notna(ma20_c) and curr_price < ma20_c and profit_margin > MA20_PROFIT_EXIT:
+                        sell_orders[c] = 'SELL (Thủng MA20 bảo toàn lãi)'
+
+        pending_sells = list(sell_orders.items())
 
         # =============================================================
         # (B) QUÉT TÍN HIỆU MUA CHO PHIÊN MAI (PRE-MA100 + HYSTERESIS BUFFER + COOLDOWN + SECTOR CAP)
@@ -1145,14 +991,8 @@ def run_ai_quant_system(
         is_volatility_calm = (market_atr_pct <= 0.020)
 
         # 9. ĐỘ RỘNG THỊ TRƯỜNG: >= 35% số mã VN30 nằm trên MA50
-        vn30_above_ma50_cnt = sum([
-            1 for ticker in active_vn30
-            if ticker in stocks_close.columns and ticker in stocks_ma50.columns
-            and pd.notna(stocks_close.at[date, ticker]) and pd.notna(stocks_ma50.at[date, ticker])
-            and stocks_close.at[date, ticker] > stocks_ma50.at[date, ticker]
-        ])
-        market_breadth = (vn30_above_ma50_cnt / len(active_vn30)) if len(active_vn30) > 0 else 0.5
-        is_breadth_healthy = (market_breadth >= 0.35)
+        market_breadth = breadth_above_ma50(date, active_vn30, stocks_close, stocks_ma50)
+        is_breadth_healthy = math.isfinite(market_breadth) and market_breadth >= 0.35
 
         # GIẢI PHÁP 2: TÍNH NGƯỠNG AI SCORE DỰA TRÊN TOP 20% (PERCENTILE 80) TRONG 120 PHIÊN GẦN NHẤT
         if enable_dynamic_percentile_ai:
@@ -1161,7 +1001,7 @@ def run_ai_quant_system(
             valid_scores = win_matrix[~np.isnan(win_matrix)]
             if len(valid_scores) >= 50:
                 p80 = np.percentile(valid_scores, 80)
-                current_ai_threshold = float(np.clip(p80, AI_PERCENTILE_FLOOR, AI_PERCENTILE_CAP))
+                current_ai_threshold = float(np.clip(p80, ai_percentile_floor, ai_percentile_cap))
             else:
                 current_ai_threshold = 0.58
         else:
@@ -1191,12 +1031,13 @@ def run_ai_quant_system(
                      'above_ma20': is_index_above_ma20,
                      'ma20_slope': is_ma20_slope_rising if enable_ma20_slope_filter else True,
                      'distribution': is_not_distribution, 'cooldown': is_cooldown_passed,
-                     'volatility': is_volatility_calm, 'breadth': is_breadth_healthy,
+                     'volatility': is_volatility_calm,
+                     ('breadth' if math.isfinite(market_breadth) else 'insufficient_breadth'): is_breadth_healthy,
                      'adx': market_adx > ADX_MIN}
             record(date, '', 'market', '|'.join(k for k, v in gates.items() if not v))
 
-        pending_full_sell_tickers = {s[0] for s in pending_sells if 'Hoán đổi 50%' not in s[1]}
-        pending_half_sell_tickers = {s[0] for s in pending_sells if 'Hoán đổi 50%' in s[1]}
+        pending_full_sell_tickers = {tick for tick, reason in pending_sells if reason != LEADER_SALE}
+        pending_half_sell_tickers = {tick for tick, reason in pending_sells if reason == LEADER_SALE}
         projected_used_slots = 0.0
         for h_tick, h_pos in held.items():
             if h_tick in pending_full_sell_tickers:
@@ -1230,13 +1071,12 @@ def run_ai_quant_system(
                     ma50_c = stocks_ma50.at[date, c] if c in stocks_ma50.columns else np.nan
                     rsi_c = stocks_rsi.at[date, c] if (stocks_rsi is not None and c in stocks_rsi.columns) else np.nan
 
-                    if pd.isna(curr_price) or pd.isna(curr_vol) or pd.isna(prev_h20) or pd.isna(prev_v_ma):
-                        continue
-                    if prev_v_ma <= 0 or curr_price <= 0:
+                    if (not valid_prices(curr_price, prev_h20, prev_v_ma) or pd.isna(curr_vol)
+                            or not math.isfinite(curr_vol) or curr_vol < 0):
                         continue
 
                     score = ai_dict.get(c, {}).get(date_str, np.nan)
-                    if pd.isna(score):
+                    if pd.isna(score) or not math.isfinite(score):
                         continue
 
                     v_ratio = curr_vol / prev_v_ma
@@ -1265,13 +1105,15 @@ def run_ai_quant_system(
 
                     # Tín hiệu Momentum Breakout chuẩn mực (Volume bứt phá >= 1.2x, AI Score vượt ngưỡng)
                     if curr_price > prev_h20 and v_ratio >= vol_target and score >= current_ai_threshold:
-                        signal_open = stocks_open.at[date, c]
-                        signal_high = stocks_high.at[date, f'{c}_H']
-                        signal_low = stocks_low.at[date, f'{c}_L']
+                        signal_open = stocks_open.at[date, c] if c in stocks_open.columns else np.nan
+                        signal_high = stocks_high.at[date, f'{c}_H'] if f'{c}_H' in stocks_high.columns else np.nan
+                        signal_low = stocks_low.at[date, f'{c}_L'] if f'{c}_L' in stocks_low.columns else np.nan
                         reject = signal_rejection(policy, signal_open, signal_high, signal_low, curr_price)
                         record(date, c, 'quality_signal', reject or 'accepted',
-                               Open=float(signal_open), High=float(signal_high),
-                               Low=float(signal_low), Close=float(curr_price))
+                               Open=float(signal_open) if valid_prices(signal_open) else None,
+                               High=float(signal_high) if valid_prices(signal_high) else None,
+                               Low=float(signal_low) if valid_prices(signal_low) else None,
+                               Close=float(curr_price))
                         if reject:
                             continue
                         breakout_pct = ((curr_price / prev_h20) - 1.0) if (pd.notna(prev_h20) and prev_h20 > 0) else 0.0
@@ -1327,7 +1169,7 @@ def run_ai_quant_system(
                     eco_in_held = sum(1 for h in active_held_for_cap if ECOSYSTEM_MAP.get(h, h) == eco)
                     eco_in_selected = sum(1 for b in selected_buys if b.get('ecosystem') == eco)
                     
-                    if (sec_in_held + sec_in_selected) >= MAX_PER_SECTOR or (eco_in_held + eco_in_selected) >= MAX_PER_ECOSYSTEM:
+                    if (sec_in_held + sec_in_selected) >= max_per_sector or (eco_in_held + eco_in_selected) >= max_per_ecosystem:
                         continue
 
                     # Chặn mua 2 mã cùng ngành/HST trong cùng 1 phiên (giữ trọn 20% NAV cho mã dẫn dắt số 1)
@@ -1361,6 +1203,10 @@ def run_ai_quant_system(
                         cand['rebalance_targets'] = rebalance_targets
                         slot_cost = 1.0
 
+                    # Trần tại ATC, trước khi trừ giới hạn tiền mặt, tỷ trọng và lô tại Open.
+                    cand['target_weight'] = position_budget(
+                        policy, 1.0, slot_cost / MAX_SLOTS, calc_dynamic_stoploss(cand['ticker'], date),
+                        BUY_FRICTION, SELL_FRICTION)
                     selected_buys.append(cand)
                     slots_selected += slot_cost
                     record(date, cand['ticker'], 'selection', 'queued_leader_upgrade' if cand['is_leader_upgrade'] else 'queued')
@@ -1395,14 +1241,14 @@ def run_ai_quant_system(
 # ==========================================
 # PIPELINE THỰC THI CHÍNH (CHỈ CHẠY KHI GỌI TRỰC TIẾP, AN TOÀN KHI IMPORT)
 # ==========================================
-def main():
+def prepare_inputs():
+    """Fetch and score once. Each run starts with its own ledger on these same frames."""
     # ==========================================
     # 1. TẢI VN-INDEX & LẬP BỘ LỌC THỊ TRƯỜNG (OHLCV THẬT)
     # ==========================================
     print("1. Đang tải Market Proxy (VNINDEX) với nến OHLCV thật...")
     vnindex_raw = fetch_ticker_data('VNINDEX', n_bars=4500)
-    if vnindex_raw is None or vnindex_raw.empty:
-        sys.exit("❌ LỖI: Không thể tải dữ liệu VNINDEX từ API!")
+    require_real_ohlcv(vnindex_raw, 'VNINDEX')
 
     vnindex_df = vnindex_raw.rename(columns={'Close': 'VNINDEX'}).drop_duplicates(subset=['Date'], keep='last').sort_values('Date').reset_index(drop=True)
     vnindex_df['MA20'] = vnindex_df['VNINDEX'].rolling(20, min_periods=10).mean()
@@ -1438,6 +1284,7 @@ def main():
     for ticker in ALL_HISTORICAL_VN30_TICKERS:
         df_t = fetch_ticker_data(ticker, n_bars=4000)
         if df_t is not None and not df_t.empty:
+            require_real_ohlcv(df_t, ticker)
             df_t = df_t.drop_duplicates(subset=['Date'], keep='last').sort_values('Date')
             df_t.set_index('Date', inplace=True)
             df_t = df_t[~df_t.index.duplicated(keep='last')]
@@ -1506,17 +1353,7 @@ def main():
     for dt in stocks_close.index:
         d_str = dt.strftime('%Y-%m-%d')
         active_vn30 = get_vn30_constituents(d_str, use_live=False)
-        above_cnt = 0
-        valid_cnt = 0
-        for ticker in active_vn30:
-            if ticker in stocks_close.columns and ticker in stocks_ma50.columns:
-                c_val = stocks_close.at[dt, ticker]
-                m_val = stocks_ma50.at[dt, ticker]
-                if pd.notna(c_val) and pd.notna(m_val) and c_val > 0 and m_val > 0:
-                    valid_cnt += 1
-                    if c_val > m_val:
-                        above_cnt += 1
-        breadth_map[d_str] = (above_cnt / valid_cnt) if valid_cnt > 0 else 0.5
+        breadth_map[d_str] = breadth_above_ma50(dt, active_vn30, stocks_close, stocks_ma50)
 
     # ==========================================
     # 3. TẢI BỘ NHỚ AI & ĐỒNG BỘ VĨ MÔ CSV
@@ -1554,7 +1391,7 @@ def main():
     market_context = vnindex_df[['Date', 'VN_MFI', 'VNINDEX', 'MA200', 'VN_ATR_PCT']].copy()
     market_context['VN_Dist_MA200'] = market_context['VNINDEX'] / market_context['MA200']
     market_context['Date'] = pd.to_datetime(market_context['Date']).dt.strftime('%Y-%m-%d')
-    market_context['VN_Breadth_MA50'] = market_context['Date'].map(breadth_map).fillna(0.5)
+    market_context['VN_Breadth_MA50'] = market_context['Date'].map(breadth_map)
     market_context = market_context.drop_duplicates(subset=['Date'], keep='last').sort_values('Date').reset_index(drop=True)
 
     macro_df = macro_df.merge(market_context[['Date', 'VN_MFI', 'VN_Dist_MA200', 'VN_ATR_PCT', 'VN_Breadth_MA50']], on='Date', how='inner')
@@ -1682,30 +1519,10 @@ def main():
         c_sub = ml_master[ml_master['Ticker'] == c]
         ai_dict[c] = dict(zip(c_sub['Date'], c_sub['AI_Score']))
 
-
-
-    print("\n" + "="*70)
-    print("⚙️ CẤU HÌNH HỆ THỐNG GIAO DỊCH ĐỊNH LƯỢNG (AI QUANT CONFIG):")
-    print(f"   • Entry mode: {ENTRY_MODE}")
-    policy = get_policy(ENTRY_MODE)
-    print(f"   • Candle/gap filter: {'BẬT' if policy.candle_filter else 'TẮT'} | Risk/entry: {policy.risk_per_trade}")
-    print(f"   • Profit guard từ đỉnh phiên trước: {'BẬT (ứng viên kiểm định)' if policy.profit_guard else 'TẮT'}")
-    print("   • AI score dự báo vượt chỉ số sau 30 phiên, không phải xác suất thắng vị thế.")
-    print(f"   • Solution 1: Time-Decayed Retrain Model: BẬT")
-    print(f"   • Solution 2: Rolling Percentile Dynamic AI (Top 20% / 120 bars): {'BẬT' if ENABLE_DYNAMIC_PERCENTILE_AI else 'TẮT (Cố định 0.60)'}")
-    print(f"   • Solution 3: Asymmetric Exit Rules (2 nến MA20 + 2.5x ATR Trailing): {'BẬT' if ENABLE_ASYMMETRIC_ATR_EXIT else 'TẮT'}")
-    print(f"   • Solution 4: Index MA20 Slope & 1.2x Breakout Volume: {'BẬT' if ENABLE_MA20_SLOPE_FILTER or get_policy(ENTRY_MODE).index_slopes else 'TẮT (Dùng chuẩn 1.2x Breakout không trễ)'}")
-    print(f"   • Solution 5: Leader-Only 2nd Slot & Weighted Split-Size (Mặc định 1 mã/ngành, mở trần {MAX_PER_SECTOR} khi Leader +0.03 AI | Đếm 0.5 slot)")
-    print(f"   • Solution 6: Sắp xếp ưu tiên lệnh mua: Động lượng (AI Score -> Breakout% -> Ret20)")
-    print(f"   • Solution 7: Anti-Chase Filter (Chặn mua đuổi > MA50*1.30): {'BẬT' if ENABLE_ANTI_CHASE_FILTER else 'TẮT'}")
-    print(f"   • Solution 8: Macro Synchronization & Intraday Hard Stop-Loss (Index > MA100 | Cắt lỗ động max({HARD_STOPLOSS_FLOOR*100:.1f}%, -{ATR_STOPLOSS_MULTIPLIER}x ATR)): BẬT")
-    print("="*70 + "\n")
-
-    # ==========================================
-    # CHẠY CHIẾN LƯỢC & XUẤT BÁO CÁO TOÀN DIỆN
-    # ==========================================
-    decision_log = []
-    df_trade_log, df_nav_hist, final_nav, total_interest, current_held, next_buys, next_sells, completed_trades = run_ai_quant_system(
+    model_files = [f'models/xgboost_model_{year}.json' for year in wf_models]
+    if default_model is not None:
+        model_files.append(DEFAULT_MODEL_FILE)
+    inputs = dict(
         df_clean=df_clean,
         stocks_open=stocks_open,
         stocks_close=stocks_close,
@@ -1730,52 +1547,102 @@ def main():
         enable_anti_chase_filter=ENABLE_ANTI_CHASE_FILTER,
         hard_stoploss_floor=HARD_STOPLOSS_FLOOR,
         atr_stoploss_multiplier=ATR_STOPLOSS_MULTIPLIER,
-        entry_mode=ENTRY_MODE,
-        decision_log=decision_log
+        ai_percentile_floor=AI_PERCENTILE_FLOOR,
+        ai_percentile_cap=AI_PERCENTILE_CAP,
     )
+    return inputs, model_files, delisted_or_empty, ml_master[['Date', 'Ticker', 'AI_Score']]
 
-    os.makedirs('outputs', exist_ok=True)
-    pd.DataFrame(decision_log).to_csv('outputs/signal_diagnostics.csv', index=False)
 
-    model_files = [f'models/xgboost_model_{year}.json' for year in wf_models]
-    if default_model is not None:
-        model_files.append(DEFAULT_MODEL_FILE)
+def main(initial_capital=DEFAULT_INITIAL_CAPITAL):
+    inputs, model_files, missing, scores = prepare_inputs()
+    inputs['initial_capital'] = initial_capital
     audit = build_manifest(
         '.', ENTRY_MODE, model_files,
-        {'market': df_clean, 'open': stocks_open, 'high': stocks_high,
-         'low': stocks_low, 'close': stocks_close, 'volume': stocks_volume,
-         'ai_scores': ml_master[['Date', 'Ticker', 'AI_Score']]},
-        {'backtest_start_date': BACKTEST_START_DATE,
+        {'market': inputs['df_clean'], 'open': inputs['stocks_open'], 'high': inputs['stocks_high'],
+         'low': inputs['stocks_low'], 'close': inputs['stocks_close'], 'volume': inputs['stocks_volume'],
+         'ai_scores': scores},
+        {'backtest_start_date': BACKTEST_START_DATE, 'initial_capital': initial_capital,
          'dynamic_ai': ENABLE_DYNAMIC_PERCENTILE_AI,
+         'min_breadth_members': MIN_BREADTH_MEMBERS,
+         'ai_percentile_floor': AI_PERCENTILE_FLOOR, 'ai_percentile_cap': AI_PERCENTILE_CAP,
          'asymmetric_exit': ENABLE_ASYMMETRIC_ATR_EXIT,
-         'index_slopes': ENABLE_MA20_SLOPE_FILTER or policy.index_slopes,
+         'index_slopes': ENABLE_MA20_SLOPE_FILTER or get_policy(ENTRY_MODE).index_slopes,
          'anti_chase': ENABLE_ANTI_CHASE_FILTER,
          'max_per_sector': MAX_PER_SECTOR, 'max_per_ecosystem': MAX_PER_ECOSYSTEM,
          'stop_floor': HARD_STOPLOSS_FLOOR, 'atr_multiple': ATR_STOPLOSS_MULTIPLIER},
-        loaded_tickers, delisted_or_empty)
-    write_manifest('outputs/run_manifest.json', audit)
-    print('✅ Đã ghi outputs/run_manifest.json: chế độ thực chạy, SHA256 model và dữ liệu.')
+        inputs['loaded_tickers'], missing)
+    modes = [ENTRY_MODE]
+    if os.environ.get('DUAL_MODE', '').lower() == 'true':
+        modes.append('profit_guard' if ENTRY_MODE == 'balanced' else 'balanced')
+    audit['comparison_modes'] = modes if len(modes) == 2 else []
+    results = {}
+    for mode in modes:
+        folders = [Path('outputs')] if mode == ENTRY_MODE else []
+        if len(modes) == 2:
+            folders.append(Path('outputs') / mode)
+        config = dict(audit['effective_config'],
+                      index_slopes=ENABLE_MA20_SLOPE_FILTER or get_policy(mode).index_slopes)
+        results[mode] = _run_mode(inputs, manifest_for_mode(audit, mode, config), folders)
+    if len(modes) == 2:
+        _print_comparison(results)
+    return results
 
-    # Ghi nhận file outputs/trading_log.csv
-    df_trade_log.to_csv('outputs/trading_log.csv', index=False, na_rep='', float_format='%.2f')
-    print("✅ Đã ghi nhận sổ kế toán giao dịch tinh gọn vào file outputs/trading_log.csv!")
 
-    # Ghi nhận file outputs/daily_nav.csv
-    df_nav_hist.to_csv('outputs/daily_nav.csv', index=False, na_rep='', float_format='%.2f')
-    print("✅ Đã ghi nhận biến động tài sản hàng ngày chuẩn vào file outputs/daily_nav.csv!")
+def pending_buy_message(order):
+    ticker = order['ticker']
+    split = ' · ½ slot' if order.get('is_split_size') else ''
+    message = (f"   • 🟢 Mua ATO: <b>{ticker}</b> [{SECTOR_MAP.get(ticker, 'OTHER')}]"
+               f" [Trần {order['target_weight']:.2%} NAV{split} trước giới hạn tiền mặt và tỷ trọng]"
+               f" (AI Score: <b>{order['score']:.1%}</b>)\n")
+    if order.get('is_leader_upgrade') and order.get('rebalance_targets'):
+        targets = ', '.join(order['rebalance_targets'])
+        message += (f'      Leader khớp mới xét bán 50% {targets} khi đủ ngày, đủ 2 lô và lãi dưới 10%; '
+                    'ưu tiên thoát toàn bộ khi có tín hiệu.\n')
+    return message
 
-    # Ghi nhận file outputs/completed_trades.csv (Chu kỳ vị thế đóng trọn vẹn)
+
+def _run_mode(inputs, audit, folders):
+    mode = audit['entry_mode']
+    initial_capital = inputs['initial_capital']
+    df_clean = inputs['df_clean']
+    stocks_close = inputs['stocks_close']
+    print("\n" + "="*70)
+    print("⚙️ CẤU HÌNH HỆ THỐNG GIAO DỊCH ĐỊNH LƯỢNG (AI QUANT CONFIG):")
+    print(f"   • Entry mode: {mode}")
+    policy = get_policy(mode)
+    print(f"   • Candle/gap filter: {'BẬT' if policy.candle_filter else 'TẮT'} | Risk/entry: {policy.risk_per_trade}")
+    print(f"   • Profit guard từ đỉnh phiên trước: {'BẬT (ứng viên kiểm định)' if policy.profit_guard else 'TẮT'}")
+    print("   • AI score dự báo vượt chỉ số sau 30 phiên, không phải xác suất thắng vị thế.")
+    print(f"   • Solution 1: Time-Decayed Retrain Model: BẬT")
+    print(f"   • Solution 2: Rolling Percentile Dynamic AI (Top 20% / 120 bars): {'BẬT' if ENABLE_DYNAMIC_PERCENTILE_AI else 'TẮT (Cố định 0.60)'}")
+    print(f"   • Solution 3: Asymmetric Exit Rules (2 nến MA20 + 2.5x ATR Trailing): {'BẬT' if ENABLE_ASYMMETRIC_ATR_EXIT else 'TẮT'}")
+    print(f"   • Solution 4: Index MA20 Slope & 1.2x Breakout Volume: {'BẬT' if ENABLE_MA20_SLOPE_FILTER or get_policy(mode).index_slopes else 'TẮT (Dùng chuẩn 1.2x Breakout không trễ)'}")
+    print(f"   • Solution 5: Tối đa {MAX_PER_SECTOR} mã/ngành | Leader +0.03 AI tối đa 1 slot | Mã cũ còn 0.5 slot sau khi bán một nửa")
+    print(f"   • Solution 6: Sắp xếp ưu tiên lệnh mua: Động lượng (AI Score -> Breakout% -> Ret20)")
+    print(f"   • Solution 7: Anti-Chase Filter (Chặn mua đuổi > MA50*1.30): {'BẬT' if ENABLE_ANTI_CHASE_FILTER else 'TẮT'}")
+    print(f"   • Solution 8: Macro Synchronization & Intraday Hard Stop-Loss (Index > MA100 | Cắt lỗ động max({HARD_STOPLOSS_FLOOR*100:.1f}%, -{ATR_STOPLOSS_MULTIPLIER}x ATR)): BẬT")
+    print("="*70 + "\n")
+
+    # ==========================================
+    # CHẠY CHIẾN LƯỢC & XUẤT BÁO CÁO TOÀN DIỆN
+    # ==========================================
+    decision_log = []
+    (df_trade_log, df_nav_hist, final_nav, total_interest, current_held,
+     next_buys, next_sells, completed_trades) = run_ai_quant_system(
+        **inputs, entry_mode=mode, decision_log=decision_log)
     df_completed = pd.DataFrame(completed_trades)
     if df_completed.empty:
         df_completed = pd.DataFrame(columns=['Trade_ID', 'Ticker', 'Total_PnL_VND', 'Profit(%)', 'Hold_Days'])
-    df_completed.to_csv('outputs/completed_trades.csv', index=False, na_rep='', float_format='%.2f')
-    if not df_completed.empty:
-        print("✅ Đã ghi nhận chu kỳ vị thế hoàn tất vào file outputs/completed_trades.csv!")
+    diagnostics = pd.DataFrame(decision_log)
+    for folder in folders:
+        folder.mkdir(parents=True, exist_ok=True)
+        diagnostics.to_csv(folder/'signal_diagnostics.csv', index=False)
+        df_trade_log.to_csv(folder/'trading_log.csv', index=False, float_format='%.2f')
+        df_nav_hist.to_csv(folder/'daily_nav.csv', index=False, float_format='%.2f')
+        df_completed.to_csv(folder/'completed_trades.csv', index=False, float_format='%.2f')
+        write_manifest(folder/'run_manifest.json', audit)
+        print(f'✅ Đã ghi báo cáo {mode} và manifest tại {folder}')
 
-    # ==========================================
-    # TÍNH TOÁN METRICS ĐỊNH LƯỢNG RỦI RO & HIỆU SUẤT
-    # ==========================================
-    initial_capital = 100_000_000.0
     total_return_pct = ((final_nav / initial_capital) - 1.0) * 100.0
 
     nav_dates = pd.to_datetime(df_nav_hist['Date'])
@@ -1910,6 +1777,8 @@ def main():
     msg = f"🤖 <b>SIÊU RADAR VN30 - BÁO CÁO THỰC CHIẾN (TEST {BACKTEST_START_DATE[:4]}-NAY)</b> 🤖\n"
     msg += f"📅 Ngày: <b>{latest_date.strftime('%d/%m/%Y')}</b>\n"
     msg += f"🏛 Rổ VN30 hiệu lực: <b>{len(active_today)} mã chuẩn HOSE</b>\n"
+    if any(d['Date'] == latest_date_str and 'insufficient_breadth' in d['Reason'] for d in decision_log):
+        msg += f"⚠️ Thiếu độ rộng: dưới {MIN_BREADTH_MEMBERS} mã có Close và MA50 hợp lệ. Khóa mua mới.\n"
     if pd.notna(latest_ma20) and latest_idx < latest_ma20:
         msg += f"⚠️ <b>Cảnh báo Thị trường:</b> VN-Index ({latest_idx:,.1f}) < MA20 ({latest_ma20:,.1f}) -> 🔒 <i>Đang khóa Mua mới & siết Trailing Stop</i>\n"
     else:
@@ -1937,10 +1806,10 @@ def main():
     # Báo cáo các lệnh chờ ATO phiên tiếp theo
     if next_buys or next_sells:
         msg += f"⚡ <b>TÍN HIỆU ĐẶT LỆNH ATO PHIÊN TIẾP THEO:</b>\n"
+        if next_buys:
+            msg += '   Hủy mua nếu ngân sách tại Open dưới 50% mức mục tiêu hoặc không đủ 1 lô.\n'
         for b in next_buys:
-            b_sec = SECTOR_MAP.get(b['ticker'], 'OTHER')
-            size_tag = " [10% NAV - Split-Size]" if b.get('is_split_size', False) else " [20% NAV]"
-            msg += f"   • 🟢 Mua ATO: <b>{b['ticker']}</b> [{b_sec}]{size_tag} (AI Score: <b>{b['score']*100:.1f}%</b>)\n"
+            msg += pending_buy_message(b)
         for s_tick, s_reason in next_sells:
             msg += f"   • 🔴 Bán ATO: <b>{s_tick}</b> ({s_reason})\n"
         msg += "\n"
@@ -1950,7 +1819,7 @@ def main():
     msg += f"💼 <b>DANH MỤC HIỆN TẠI ({len(current_held)} mã | {used_slots_now:g}/5 slot):</b>\n"
     if current_held:
         for ticker, pos in current_held.items():
-            curr_p = stocks_close.iloc[-1][ticker] if ticker in stocks_close.columns and pd.notna(stocks_close.iloc[-1][ticker]) else pos.get('last_price', pos['buy_price'])
+            curr_p = pos['last_price']
             unrealized_pnl = ((curr_p / pos['buy_price']) - 1.0) * 100.0
             icon = "🟢" if unrealized_pnl >= 0 else "🔴"
             peak_pnl = ((pos['highest'] / pos['buy_price']) - 1.0) * 100.0
@@ -1966,54 +1835,26 @@ def main():
     msg += f"➖➖➖➖➖➖➖➖➖➖\n"
     msg += f"🏦 NAV Hiện tại: <b>{final_nav:,.0f} VNĐ</b> | Max Drawdown: <b>{max_mdd:.2f}%</b>"
 
-    send_telegram_msg(msg)
-    print("✅ Hoàn tất chu trình quant_bot.py!")
+    send_telegram_msg(msg, mode)
+    print(f"✅ Hoàn tất {mode}!")
+    return {'nav': final_nav, 'return_pct': total_return_pct,
+            'closed_trades': total_roundtrips, 'win_rate': win_rate_rt}
 
-    import shutil, subprocess, sys, time
-    if os.environ.get('DUAL_MODE', '').lower() == 'true' and os.environ.get('_DUAL_CHILD') != '1':
-        first_mode = os.environ.get('ENTRY_MODE', 'balanced').strip().lower()
-        second_mode = 'profit_guard' if first_mode == 'balanced' else 'balanced'
-        os.makedirs(f'outputs/{first_mode}', exist_ok=True)
-        for fn in ('trading_log.csv', 'daily_nav.csv', 'completed_trades.csv', 'signal_diagnostics.csv', 'run_manifest.json'):
-            src = os.path.join('outputs', fn)
-            if os.path.exists(src):
-                shutil.copy2(src, os.path.join(f'outputs/{first_mode}', fn))
-        time.sleep(3)
-        print('\n' + '=' * 70, flush=True)
-        print(f'>>> SWITCHING TO RUN #2: [{second_mode.upper()}] <<<', flush=True)
-        print('=' * 70 + '\n', flush=True)
-        child_env = {**os.environ, 'ENTRY_MODE': second_mode, 'RUN_EXPECTED_ENTRY_MODE': second_mode, '_DUAL_CHILD': '1'}
-        subprocess.run([sys.executable, os.path.abspath(__file__)], env=child_env, check=True)
-        os.makedirs(f'outputs/{second_mode}', exist_ok=True)
-        for fn in ('trading_log.csv', 'daily_nav.csv', 'completed_trades.csv', 'signal_diagnostics.csv', 'run_manifest.json'):
-            src = os.path.join('outputs', fn)
-            if os.path.exists(src):
-                shutil.copy2(src, os.path.join(f'outputs/{second_mode}', fn))
-        try:
-            def _read_metrics(folder):
-                nav_df = pd.read_csv(f'{folder}/daily_nav.csv')
-                nav_col = [c for c in nav_df.columns if 'nav' in c.lower()][-1]
-                nav_val = float(nav_df[nav_col].iloc[-1])
-                tr_df = pd.read_csv(f'{folder}/completed_trades.csv')
-                pnl_col = [c for c in tr_df.columns if 'pnl' in c.lower()][0]
-                wr = float((tr_df[pnl_col] > 0).mean() * 100) if len(tr_df) else 0.0
-                return nav_val, len(tr_df), wr
 
-            m1 = _read_metrics(f'outputs/{first_mode}')
-            m2 = _read_metrics('outputs')
-            b_m, p_m = (m1, m2) if first_mode == 'balanced' else (m2, m1)
-            print('\n' + '=' * 70, flush=True)
-            print('SUMMARY COMPARISON: BALANCED vs PROFIT_GUARD', flush=True)
-            print('=' * 70, flush=True)
-            print(f"{'Metric':<25} | {'BALANCED':>18} | {'PROFIT_GUARD':>18}", flush=True)
-            print('-' * 70, flush=True)
-            print(f"{'Current NAV (VND)':<25} | {b_m[0]:>18,.0f} | {p_m[0]:>18,.0f}", flush=True)
-            print(f"{'Total Return (%)':<25} | {(b_m[0]/1e8 - 1)*100:>17.2f}% | {(p_m[0]/1e8 - 1)*100:>17.2f}%", flush=True)
-            print(f"{'Closed Trades':<25} | {b_m[1]:>18d} | {p_m[1]:>18d}", flush=True)
-            print(f"{'Win Rate (%)':<25} | {b_m[2]:>17.2f}% | {p_m[2]:>17.2f}%", flush=True)
-            print('=' * 70, flush=True)
-        except Exception as e:
-            print(f'[WARN] Could not build comparison table: {e}', flush=True)
+def _print_comparison(results):
+    first, second = results
+    print('\n' + '=' * 70)
+    print(f'SUMMARY COMPARISON: {first.upper()} vs {second.upper()}')
+    print('=' * 70)
+    print(f"{'Metric':<25} | {first.upper():>18} | {second.upper():>18}")
+    print('-' * 70)
+    for label, field, fmt in [('Current NAV (VND)', 'nav', ',.0f'),
+                              ('Total Return (%)', 'return_pct', '.2f'),
+                              ('Closed Trades', 'closed_trades', 'd'),
+                              ('Win Rate (%)', 'win_rate', '.2f')]:
+        print(f'{label:<25} | {results[first][field]:>18{fmt}} | {results[second][field]:>18{fmt}}')
+    print('=' * 70, flush=True)
+
 
 if __name__ == "__main__":
     main()
