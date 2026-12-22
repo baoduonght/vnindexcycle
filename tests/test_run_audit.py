@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -110,14 +111,25 @@ class HashManifestTests(unittest.TestCase):
                              for key in keys))
 
     def test_manifest_writer_is_strict_utf8_json(self):
-        with patch.object(Path, 'write_text') as write:
-            run_audit.write_manifest('unused.json', {'mode':'balanced', 'description':'kiểm tra'})
-        text = write.call_args.args[0]
-        self.assertEqual(json.loads(text)['description'], 'kiểm tra')
-        self.assertEqual(write.call_args.kwargs['encoding'], 'utf-8')
-        with patch.object(Path, 'write_text') as write, self.assertRaises(ValueError):
-            run_audit.write_manifest('unused.json', {'bad':float('nan')})
-        write.assert_not_called()
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'run_manifest.json'
+            manifest = {'mode': 'balanced', 'description': 'kiểm tra'}
+            run_audit.write_manifest(path, manifest)
+            initial = path.read_bytes()
+            self.assertIn('kiểm tra'.encode('utf-8'), initial)
+            self.assertEqual(json.loads(initial), manifest)
+            with self.assertRaises(ValueError):
+                run_audit.write_manifest(path, {'bad': float('nan')})
+            self.assertEqual(path.read_bytes(), initial)
+
+    def test_failed_atomic_replace_preserves_manifest_and_cleans_temporary_file(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'run_manifest.json'
+            run_audit.write_manifest(path, {'mode': 'balanced'})
+            with patch('os.replace', side_effect=OSError('replace failed')), self.assertRaises(OSError):
+                run_audit.write_manifest(path, {'mode': 'profit_guard'})
+            self.assertEqual(json.loads(path.read_bytes()), {'mode': 'balanced'})
+            self.assertEqual(list(path.parent.iterdir()), [path])
 
 
 if __name__ == '__main__':

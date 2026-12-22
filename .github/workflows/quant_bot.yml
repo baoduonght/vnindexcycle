@@ -21,7 +21,7 @@ on:
           - quality
           - index_trend
       dual_mode:
-        description: 'Chạy song song cả balanced và profit_guard (gửi 2 tin nhắn Telegram)'
+        description: 'So sánh chế độ chính với balanced (hoặc profit_guard nếu đang chạy balanced) trên cùng dữ liệu'
         type: boolean
         default: true
       retrain:
@@ -105,7 +105,10 @@ jobs:
           git config --global user.name "Quant AutoBot"
           git config --global user.email "bot@quant.com"
           git add outputs/trading_log.csv outputs/daily_nav.csv outputs/completed_trades.csv outputs/signal_diagnostics.csv outputs/run_manifest.json
-          if [ -d "outputs/balanced" ]; then git add outputs/balanced/*.csv outputs/balanced/*.json; fi
+          modes=$(jq -r '.comparison_modes[]' outputs/run_manifest.json)
+          for mode in $modes; do
+            git add -- "outputs/$mode"/{trading_log.csv,daily_nav.csv,completed_trades.csv,signal_diagnostics.csv,run_manifest.json}
+          done
           git commit -m "📊 [Auto-Update] Cập nhật sổ kế toán giao dịch & chu kỳ vị thế cho Power BI" || echo "Không có giao dịch mới để commit"
           git pull --rebase origin main || true
           git push

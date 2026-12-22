@@ -3,6 +3,7 @@
 No model fitting, Telegram, GitHub writes, network fetch or automatic tuning.
 """
 import argparse
+from contextlib import contextmanager
 import csv
 from datetime import date, datetime, timezone
 import hashlib
@@ -17,9 +18,10 @@ import shutil
 import sys
 
 from ohlcv_quality import OHLCVValidationError, validate_rows, write_json_atomic
+from run_audit import STRATEGY_DEFAULTS
 
 ROOT = Path(__file__).resolve().parent
-BACKTEST_START = '2022-01-01'
+BACKTEST_START = STRATEGY_DEFAULTS['BACKTEST_START_DATE']
 MODES = ('baseline', 'balanced', 'profit_guard')
 STRESS_CASES = {
     'higher_slippage': {'additional_slippage': 0.005},
@@ -109,6 +111,89 @@ def validate_input_file(path, symbol, end_date, reportdir):
             }
         write_json_atomic(Path(reportdir)/'preflight_report.json', report)
         raise
+
+
+MACRO_COLUMNS = ('DXY', 'US10Y', 'USD_VND')
+MAX_MACRO_MISSING = 0.10
+MAX_MACRO_GAP = 5
+
+
+def _macro_number(raw, column, stamp):
+    if raw.strip().lower() in ('', 'nan', 'na', 'n/a', 'null'):
+        return None
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise ValueError(f'{stamp}: nonnumeric {column}') from exc
+    if column == 'USD_VND':
+        if 10 <= value <= 40:
+            value *= 1000
+        if not 15000 <= value <= 35000:
+            raise ValueError(f'{stamp}: invalid USD_VND')
+    if not math.isfinite(value) or (column == 'DXY' and value <= 0):
+        raise ValueError(f'{stamp}: invalid {column}')
+    return value
+
+
+def validate_macro_data(source, market_rows, end_date):
+    """Check the actual VNINDEX calendar, including the 120-session Z-score warmup."""
+    reader = csv.DictReader(io.StringIO(source.decode('utf-8-sig'), newline=''), strict=True)
+    header = reader.fieldnames or []
+    missing = {'Date', *MACRO_COLUMNS} - set(header)
+    if missing or len(set(header)) != len(header):
+        raise ValueError('Missing or duplicate macro headers: ' + ', '.join(sorted(missing)))
+    rows = {}
+    for row in reader:
+        stamp = row['Date']
+        try:
+            if date.fromisoformat(stamp).isoformat() != stamp:
+                raise ValueError
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f'Invalid macro Date at CSV row {reader.line_num}') from exc
+        if stamp in rows:
+            raise ValueError(f'Duplicate macro Date: {stamp}')
+        if None in row or any(row[col] is None for col in MACRO_COLUMNS):
+            raise ValueError(f'{stamp}: malformed macro row')
+        rows[stamp] = row
+    if not rows:
+        raise ValueError('Empty macro CSV')
+    sessions = sorted(row['Date'] for row in market_rows if row['Date'] <= end_date)
+    warmup = [d for d in sessions if d < BACKTEST_START][-120:]
+    required = warmup + [d for d in sessions if d >= BACKTEST_START]
+    if len(warmup) < 120 or len(required) == len(warmup):
+        raise ValueError('Macro validation requires VNINDEX warmup and replay sessions')
+    last = required[-1]
+    if (date.fromisoformat(end_date) - date.fromisoformat(last)).days > 14:
+        raise ValueError(f'Last VNINDEX session {last} is stale for cutoff {end_date}')
+    gaps = sorted(set(required) - rows.keys())
+    if gaps:
+        raise ValueError(f'Missing {len(gaps)} VNINDEX sessions in macro CSV, last: {gaps[-1]}')
+    calendar = sorted(d for d in rows if required[0] <= d <= last)
+    coverage = {'last_session': last, 'calendar_rows': len(calendar), 'missing_counts': {}}
+    for column in MACRO_COLUMNS:
+        previous = None
+        lagged = {}
+        missing_count = streak = 0
+        for stamp in calendar:
+            # Match ffill().shift(1) on the full calendar before the VNINDEX join.
+            lagged[stamp] = previous
+            value = _macro_number(rows[stamp][column], column, stamp)
+            if value is None:
+                missing_count += 1
+                streak += 1
+                if streak > MAX_MACRO_GAP:
+                    raise ValueError(f'{stamp}: {column} missing for over {MAX_MACRO_GAP} rows')
+            else:
+                previous = value
+                streak = 0
+        if missing_count > MAX_MACRO_MISSING * len(calendar):
+            raise ValueError(f'{column}: more than {MAX_MACRO_MISSING:.0%} missing values')
+        coverage['missing_counts'][column] = missing_count
+        for i in range(len(warmup), len(required)):
+            window = [lagged[d] for d in required[i-119:i+1] if lagged[d] is not None]
+            if len(window) < 5 or min(window) == max(window):
+                raise ValueError(f'{required[i]}: no usable Z_{column} after publication lag')
+    return coverage
 
 
 def summarize(nav_rows, trades, start=None, end=None, initial=100_000_000):
@@ -301,6 +386,26 @@ def build_parser():
     return parser
 
 
+@contextmanager
+def replay_environment():
+    """Scope even early exits from argparse, data preflight and module imports."""
+    protocol = {
+        **STRATEGY_DEFAULTS,
+        'QUANT_OFFLINE': '1', 'VN30_PREFETCH': '0', 'PYTHON_DOTENV_DISABLED': '1',
+        'ENTRY_MODE': 'baseline', 'RUN_EXPECTED_ENTRY_MODE': 'baseline', 'DUAL_MODE': 'false',
+    }
+    previous = {key: os.environ.get(key) for key in protocol}
+    try:
+        os.environ.update(protocol)
+        yield protocol
+    finally:
+        for key, value in previous.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
 def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -316,17 +421,11 @@ def main(argv=None):
     if missing_deps:
         parser.exit(2, 'Missing dependencies: '+', '.join(missing_deps)+
                     '. Install requirements-winrate.txt; no replay results were generated.\n')
-    # Freeze every strategy setting used by main(), independent of the shell.
-    protocol = {
-        'QUANT_OFFLINE':'1', 'VN30_PREFETCH':'0', 'PYTHON_DOTENV_DISABLED':'1',
-        'ENTRY_MODE':'baseline', 'RUN_EXPECTED_ENTRY_MODE':'baseline',
-        'BACKTEST_START_DATE':BACKTEST_START,
-        'ENABLE_DYNAMIC_PERCENTILE_AI':'True', 'ENABLE_ASYMMETRIC_ATR_EXIT':'True',
-        'ENABLE_MA20_SLOPE_FILTER':'False', 'ENABLE_ANTI_CHASE_FILTER':'False',
-        'MAX_PER_SECTOR':'2', 'MAX_PER_ECOSYSTEM':'2',
-        'HARD_STOPLOSS_FLOOR':'-0.085', 'ATR_STOPLOSS_MULTIPLIER':'2.2',
-    }
-    os.environ.update(protocol)
+    with replay_environment() as protocol:
+        return _run_validation(parser, args, protocol)
+
+
+def _run_validation(parser, args, protocol):
     from vn30_universe import ALL_HISTORICAL_VN30_TICKERS
     allowed = set(filter(None, (s.strip() for s in args.allow_missing.split(','))))
     expected = ['VNINDEX'] + list(ALL_HISTORICAL_VN30_TICKERS)
@@ -352,6 +451,22 @@ def main(argv=None):
             parser.exit(2, f'OHLCV preflight failed: {exc}\n'
                         f'Diagnostics: {out / "preflight_report.json"}\n'
                         'Source data was not changed; no replay results were generated.\n')
+    macro_path = args.data_dir/'markets_database10years.csv'
+    if not macro_path.is_file():
+        parser.exit(2, f'Missing macro data: {macro_path}\n')
+    macro_source = None
+    try:
+        macro_source = macro_path.read_bytes()
+        macro_coverage = validate_macro_data(macro_source, inputs['VNINDEX'], args.end_date)
+    except (OSError, ValueError, csv.Error) as exc:
+        report = out/'preflight_report.json'
+        write_json_atomic(report, {
+            'phase': 'preflight', 'status': 'failed', 'symbol': 'MACRO',
+            'source_file': str(macro_path.resolve()), 'end_date': args.end_date,
+            'sha256': hashlib.sha256(macro_source).hexdigest() if macro_source is not None else None,
+            'error': str(exc), 'replay_started': False,
+        })
+        parser.exit(2, f'Macro preflight failed: {exc}\nDiagnostics: {report}\n')
     snapshot = out/'snapshot'
     (snapshot/'data').mkdir(parents=True)
     for symbol, rows in inputs.items():
@@ -360,8 +475,8 @@ def main(argv=None):
             writer.writeheader()
             writer.writerows(sorted(rows,key=lambda r:r['Date']))
     (snapshot/'models').mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(ROOT/'data'/'markets_database10years.csv', snapshot/'data'/'markets_database10years.csv')
-    for name in ('quant_bot.py','execution_policy.py','run_audit.py',
+    (snapshot/'data'/macro_path.name).write_bytes(macro_source)
+    for name in ('quant_bot.py','execution_policy.py','market_data.py','run_audit.py',
                  'vn30_universe.py','validate_winrate.py','ohlcv_quality.py'):
         shutil.copyfile(ROOT/name, snapshot/name)
     for path in (ROOT/'models').glob('xgboost_*.json'):
@@ -370,6 +485,7 @@ def main(argv=None):
               for p in snapshot.rglob('*') if p.is_file()}
     manifest = {'created_utc':datetime.now(timezone.utc).isoformat(), 'end_date':args.end_date,
                 'missing_symbols':missing, 'sha256':hashes, 'effective_environment':protocol,
+                'macro_coverage': macro_coverage,
                 'python':sys.version,
                 'packages':{p:importlib.metadata.version(p) for p in ('pandas','numpy','requests','xgboost','scikit-learn')},
                 'modes':MODES, 'stress_cases':STRESS_CASES,
@@ -377,36 +493,24 @@ def main(argv=None):
                 'min_win_rate_gain_pp':args.min_win_rate_gain_pp,
                 'status':'preparing'}
     (out/'manifest.json').write_text(json.dumps(manifest,indent=2),encoding='utf-8')
-    # Capture main()'s prepared inputs before it writes reports or sends Telegram.
+    # Use the production data preparation path without reporting or sending Telegram.
     original_cwd = Path.cwd()
     sys.path.insert(0,str(snapshot))
-    captured = {}
-    class InputsReady(BaseException):
-        pass
     try:
         os.chdir(snapshot)
         spec = importlib.util.spec_from_file_location('quant_validation',snapshot/'quant_bot.py')
         bot = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(bot)
         runner = bot.run_ai_quant_system
-        def capture(**kwargs):
-            captured.update(kwargs)
-            raise InputsReady()
-        bot.run_ai_quant_system = capture
-        try:
-            bot.main()
-        except InputsReady:
-            pass
-        if not captured:
-            raise RuntimeError('Could not capture replay inputs')
+        captured, _, _, _ = bot.prepare_inputs()
         if set(captured['loaded_tickers']) != set(inputs)-{'VNINDEX'}:
             raise RuntimeError('Loaded stock coverage differs from validated snapshot')
         import pandas as pd
         summaries = {}
         for mode in MODES:
             decisions = []
-            kw = dict(captured, entry_mode=mode, decision_log=decisions,
-                      enable_ma20_slope_filter=False, enable_anti_chase_filter=False)
+            # Keep all production settings from the prepared snapshot.
+            kw = dict(captured, entry_mode=mode, decision_log=decisions)
             log, nav, final, interest, held, buys, sells, completed = runner(**kw)
             folder = out/mode
             folder.mkdir()

@@ -1,12 +1,6 @@
 import pandas as pd
 import numpy as np
 import requests
-try:
-    from tvDatafeed import TvDatafeed, Interval
-    tv = TvDatafeed()
-except Exception:
-    tv = None
-    Interval = None
 import xgboost as xgb
 from sklearn.metrics import roc_auc_score, precision_score, recall_score, classification_report
 import warnings
@@ -14,15 +8,20 @@ import logging
 import sys
 import os
 import datetime
+from market_data import (HTTP_HEADERS, breadth_above_ma50, decode_ohlcv, fallback_ohlcv,
+                         ohlcv_sources, read_local_ohlcv, require_real_ohlcv)
 
 # Nạp biến môi trường từ file .env nếu có (dành cho chạy cục bộ)
 try:
     from dotenv import load_dotenv
-    load_dotenv()
+    if os.environ.get('PYTHON_DOTENV_DISABLED') != '1':
+        load_dotenv()
 except ImportError:
     pass
 
 from vn30_universe import ALL_HISTORICAL_VN30_TICKERS, get_vn30_constituents
+
+QUANT_OFFLINE = os.environ.get('QUANT_OFFLINE', '0').lower() in ('1', 'true', 'yes')
 
 warnings.filterwarnings('ignore')
 logging.getLogger("tvDatafeed").setLevel(logging.CRITICAL)
@@ -92,117 +91,23 @@ def compute_time_decay_weights(dates_series, ref_date):
 # HÀM TẢI DỮ LIỆU ĐA NGUỒN (DNSE + VNDIRECT + TCBS + TRADINGVIEW)
 # ==========================================
 def fetch_ticker_data(symbol, n_bars=4000):
-    """
-    Tải dữ liệu chứng khoán OHLCV THẬT từ API:
-    - VNINDEX & các chỉ số: DNSE Entrade /ohlcs/index (Open, High, Low, Close, Volume thật)
-    - Cổ phiếu VN30: DNSE Entrade /ohlcs/stock
-    *** KHÔNG làm phẳng nến (Open=High=Low=Close) — ATR, ADX, MFI tính trên OHLCV thật ***
-    """
-    now_ts = int(datetime.datetime.now().timestamp())
-    # Lấy dữ liệu từ đầu năm 2012 để có đầy đủ nến trước 2014, giúp MA200/MA100/ATR sẵn sàng
-    start_ts = int(datetime.datetime(2012, 1, 1).timestamp())
+    """Ưu tiên CSV hợp lệ. Chế độ offline dừng trước mọi nguồn mạng."""
+    local = read_local_ohlcv(symbol)
+    if local is not None:
+        return local
+    if QUANT_OFFLINE:
+        return None
 
-    is_index = symbol.upper() in ['VNINDEX', 'VN30', 'VN100', 'VNXALL', 'HNX', 'HNX30', 'UPCOM']
-    entrade_endpoint = 'index' if is_index else 'stock'
-
-    # 1. Nguồn 1: DNSE Entrade API
-    try:
-        url = f"https://services.entrade.com.vn/chart-api/v2/ohlcs/{entrade_endpoint}?from={start_ts}&to={now_ts}&symbol={symbol}&resolution=1D"
-        res = requests.get(url, headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'}, timeout=6)
-        if res.status_code == 200:
-            data = res.json()
-            if 't' in data and len(data['t']) > 50:
-                df = pd.DataFrame({
-                    'Date': pd.to_datetime(data['t'], unit='s').tz_localize(None).normalize(),
-                    'Open': data['o'],
-                    'High': data['h'],
-                    'Low': data['l'],
-                    'Close': data['c'],
-                    'Volume': data.get('v', [0]*len(data['t'])),
-                    'Data_Quality': 'REAL_OHLC',
-                    'Data_Source': 'DNSE_ENTRADE'
-                })
-                return df.drop_duplicates(subset=['Date'], keep='last').sort_values('Date').reset_index(drop=True)
-    except Exception:
-        pass
-
-    # 2. Nguồn 2: VNDirect DChart API
-    try:
-        url = f"https://dchart-api.vndirect.com.vn/dchart/history?resolution=D&symbol={symbol}&from={start_ts}&to={now_ts}"
-        res = requests.get(url, headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'}, timeout=6)
-        if res.status_code == 200:
-            data = res.json()
-            if data.get('s') == 'ok' and len(data.get('t', [])) > 50:
-                df = pd.DataFrame({
-                    'Date': pd.to_datetime(data['t'], unit='s').tz_localize(None).normalize(),
-                    'Open': data['o'],
-                    'High': data['h'],
-                    'Low': data['l'],
-                    'Close': data['c'],
-                    'Volume': data.get('v', [0]*len(data['t'])),
-                    'Data_Quality': 'REAL_OHLC',
-                    'Data_Source': 'VNDIRECT'
-                })
-                return df.drop_duplicates(subset=['Date'], keep='last').sort_values('Date').reset_index(drop=True)
-    except Exception:
-        pass
-
-    # 3. Nguồn 3: TCBS Public API
-    try:
-        api_type = 'index' if is_index else 'stock'
-        url = f"https://apipubaws.tcbs.com.vn/stock-insight/v1/stock/bars-long-term?ticker={symbol}&type={api_type}&resolution=D&from={start_ts}&to={now_ts}"
-        res = requests.get(url, headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'}, timeout=6)
-        if res.status_code == 200:
-            data = res.json().get('data', [])
-            if len(data) > 50:
-                df = pd.DataFrame(data)
-                df.rename(columns={'tradingDate': 'Date', 'open': 'Open', 'high': 'High', 'low': 'Low', 'close': 'Close', 'volume': 'Volume'}, inplace=True)
-                df['Date'] = pd.to_datetime(df['Date']).dt.tz_localize(None).dt.normalize()
-                df['Data_Quality'] = 'REAL_OHLC'
-                df['Data_Source'] = 'TCBS'
-                return df[['Date', 'Open', 'High', 'Low', 'Close', 'Volume', 'Data_Quality', 'Data_Source']].drop_duplicates(subset=['Date'], keep='last').sort_values('Date').reset_index(drop=True)
-    except Exception:
-        pass
-
-    # 4. Nguồn 4: TradingView
-    if tv is not None and Interval is not None:
+    for source, url in ohlcv_sources(symbol):
         try:
-            df = tv.get_hist(symbol=symbol, exchange='HOSE', interval=Interval.in_daily, n_bars=n_bars)
-            if df is not None and len(df) > 50:
-                df = df.reset_index()
-                df.rename(columns={'datetime': 'Date', 'open': 'Open', 'high': 'High', 'low': 'Low', 'close': 'Close', 'volume': 'Volume'}, inplace=True)
-                df['Date'] = pd.to_datetime(df['Date']).dt.tz_localize(None).dt.normalize()
-                df['Data_Quality'] = 'REAL_OHLC'
-                df['Data_Source'] = 'TRADINGVIEW'
-                return df[['Date', 'Open', 'High', 'Low', 'Close', 'Volume', 'Data_Quality', 'Data_Source']].drop_duplicates(subset=['Date'], keep='last').sort_values('Date').reset_index(drop=True)
-        except Exception:
-            pass
-
-    # Fallback cuối cùng nếu mất mạng: CSV
-    if symbol.upper() == 'VNINDEX' and os.path.exists('data/markets_database10years.csv'):
-        try:
-            print("   ⚠️ CẢNH BÁO: Tải API thất bại, đọc VNINDEX từ data/markets_database10years.csv!")
-            csv_df = pd.read_csv('data/markets_database10years.csv')
-            if 'VNINDEX' in csv_df.columns:
-                c_df = csv_df[['Date', 'VNINDEX', 'VN_VOLUME']].dropna(subset=['VNINDEX']).copy()
-                c_df['Date'] = pd.to_datetime(c_df['Date']).dt.tz_localize(None).dt.normalize()
-                c_df.rename(columns={'VNINDEX': 'Close', 'VN_VOLUME': 'Volume'}, inplace=True)
-                # BẮT BUỘC: Sắp xếp Date tăng dần trước mọi phép tính thời gian (tránh nhìn trước tương lai khi file gốc xếp giảm dần)
-                c_df = c_df.drop_duplicates(subset=['Date'], keep='last').sort_values('Date').reset_index(drop=True)
-                
-                # Tái tạo biên độ dao động nến dựa trên độ biến động lịch sử để không làm phẳng nến
-                daily_vol = c_df['Close'].pct_change().abs().rolling(20, min_periods=5).mean().fillna(0.012)
-                c_df['High'] = c_df['Close'] * (1.0 + 0.6 * daily_vol)
-                c_df['Low'] = c_df['Close'] * (1.0 - 0.6 * daily_vol)
-                c_df['Open'] = c_df['Close'].shift(1).fillna(c_df['Close'])
-                c_df['Data_Quality'] = 'SYNTHETIC_CLOSE_ONLY'
-                c_df['Data_Source'] = 'MARKETS_DB_CSV'
-                print("   ℹ️ Đã gắn nhãn 'SYNTHETIC_CLOSE_ONLY' và ước lượng True Range cho VN-Index (tránh phẳng nến).")
-                return c_df[['Date', 'Open', 'High', 'Low', 'Close', 'Volume', 'Data_Quality', 'Data_Source']].drop_duplicates(subset=['Date'], keep='last').sort_values('Date').reset_index(drop=True)
-        except Exception:
-            pass
-
-    return None
+            response = requests.get(url, headers=HTTP_HEADERS, timeout=6)
+            if response.status_code != 200:
+                logging.warning('%s: %s HTTP %s', symbol, source, response.status_code)
+                continue
+            return decode_ohlcv(response.json(), source)
+        except (requests.RequestException, KeyError, ValueError, TypeError, OverflowError) as exc:
+            logging.warning('Cannot load %s from %s: %s', symbol, source, exc)
+    return fallback_ohlcv(symbol, n_bars)
 
 
 def _load_frozen_model(path):
@@ -241,8 +146,7 @@ def main():
     # ==========================================
     print("1. Đang tải Market Proxy (VNINDEX)...")
     vnindex_raw = fetch_ticker_data('VNINDEX', n_bars=4500)
-    if vnindex_raw is None or vnindex_raw.empty:
-        sys.exit("❌ LỖI: Không thể tải dữ liệu VNINDEX.")
+    require_real_ohlcv(vnindex_raw, 'VNINDEX')
 
     vnindex_df = vnindex_raw.rename(columns={'Close': 'VNINDEX'}).drop_duplicates(subset=['Date'], keep='last').sort_values('Date').reset_index(drop=True)
     vnindex_df['MA50'] = vnindex_df['VNINDEX'].rolling(50, min_periods=20).mean()
@@ -268,6 +172,7 @@ def main():
     for ticker in ALL_HISTORICAL_VN30_TICKERS:
         df_t = fetch_ticker_data(ticker, n_bars=4000)
         if df_t is not None and not df_t.empty:
+            require_real_ohlcv(df_t, ticker)
             df_t = df_t.drop_duplicates(subset=['Date'], keep='last').sort_values('Date')
             df_t.set_index('Date', inplace=True)
             df_t = df_t[~df_t.index.duplicated(keep='last')]
@@ -302,17 +207,7 @@ def main():
     for dt in stocks_close.index:
         d_str = dt.strftime('%Y-%m-%d')
         active_vn30 = get_vn30_constituents(d_str, use_live=False)
-        above_cnt = 0
-        valid_cnt = 0
-        for ticker in active_vn30:
-            if ticker in stocks_close.columns and ticker in stocks_ma50.columns:
-                c_val = stocks_close.at[dt, ticker]
-                m_val = stocks_ma50.at[dt, ticker]
-                if pd.notna(c_val) and pd.notna(m_val) and c_val > 0 and m_val > 0:
-                    valid_cnt += 1
-                    if c_val > m_val:
-                        above_cnt += 1
-        breadth_map[d_str] = (above_cnt / valid_cnt) if valid_cnt > 0 else 0.5
+        breadth_map[d_str] = breadth_above_ma50(dt, active_vn30, stocks_close, stocks_ma50)
 
     # ==========================================
     # 3. CHUẨN BỊ TẬP DỮ LIỆU ĐỂ AI HỌC (TRAIN DATA)
@@ -344,7 +239,7 @@ def main():
     market_context = vnindex_df[['Date', 'VN_MFI', 'VNINDEX', 'MA200', 'VN_ATR_PCT']].copy()
     market_context['VN_Dist_MA200'] = market_context['VNINDEX'] / market_context['MA200']
     market_context['Date'] = pd.to_datetime(market_context['Date']).dt.strftime('%Y-%m-%d')
-    market_context['VN_Breadth_MA50'] = market_context['Date'].map(breadth_map).fillna(0.5)
+    market_context['VN_Breadth_MA50'] = market_context['Date'].map(breadth_map)
     market_context = market_context.drop_duplicates(subset=['Date'], keep='last').sort_values('Date').reset_index(drop=True)
 
     macro_df = macro_df.merge(market_context[['Date', 'VN_MFI', 'VN_Dist_MA200', 'VN_ATR_PCT', 'VN_Breadth_MA50']], on='Date', how='inner')

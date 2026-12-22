@@ -129,6 +129,8 @@ def validate_rows(rows, symbol, min_rows=51):
         missing = [name for name in FIELDS if name not in row]
         if missing:
             reasons.append('missing fields: ' + ', '.join(missing))
+        if 'Data_Quality' in row and row['Data_Quality'] != 'REAL_OHLC':
+            reasons.append('only REAL_OHLC may be used for replay')
         if 'Date' in row:
             try:
                 stamp = _parse_date(raw_stamp)

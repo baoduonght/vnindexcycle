@@ -6,7 +6,7 @@ Phản ánh chính xác quyết định của HOSE từ ngày đầu khai trươ
 và từng kỳ đảo danh mục định kỳ (tháng 1 & tháng 7) cùng các đợt thay thế đột xuất.
 Bao gồm đầy đủ các cổ phiếu khủng hoảng, hủy niêm yết: HAG, OGC, ITA, FLC, ROS, NVL, PDR, PVF, QCG...
 
-AUTO-FETCH: File này tự động thử fetch danh mục hiện tại từ API khi import.
+AUTO-FETCH: Chỉ tải danh mục khi bật VN30_PREFETCH=1 và không chạy offline.
 Nếu fetch thất bại hoặc không có internet, dữ liệu tĩnh được dùng làm fallback.
 =============================================================================
 """
@@ -615,9 +615,9 @@ def _silent_prefetch():
         pass
 
 
-# Kích hoạt prefetch ngay khi import (không dùng thread để tránh phức tạp)
-# Comment dòng dưới nếu muốn tắt auto-fetch
-if os.environ.get('VN30_PREFETCH', '0') == '1':
+# QUANT_OFFLINE cũng áp dụng khi module được import trước lúc tải OHLCV.
+if (os.environ.get('VN30_PREFETCH', '0') == '1'
+        and os.environ.get('QUANT_OFFLINE', '0').lower() not in ('1', 'true', 'yes')):
     _silent_prefetch()
 
 

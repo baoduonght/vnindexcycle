@@ -31,23 +31,42 @@ def get_policy(name):
     return POLICIES[name]
 
 
+def _price(value):
+    # bool subclasses int. NumPy's boolean scalars also cast to 0/1.
+    if isinstance(value, bool) or getattr(getattr(value, 'dtype', None), 'kind', None) == 'b':
+        raise ValueError('Boolean price')
+    return float(value)
+
+
 def valid_prices(*values):
     try:
-        return all(math.isfinite(float(v)) and float(v) > 0 for v in values)
-    except (ValueError, TypeError):
+        return all(math.isfinite(v) and v > 0 for v in map(_price, values))
+    except (ValueError, TypeError, OverflowError):
         return False
 
 
+def _numeric_bar(open_price, high, low, close):
+    try:
+        open_price, high, low, close = map(_price, (open_price, high, low, close))
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if (valid_prices(open_price, high, low, close)
+            and low <= min(open_price, close) <= max(open_price, close) <= high):
+        return open_price, high, low, close
+    return None
+
+
 def valid_bar(open_price, high, low, close):
-    return (valid_prices(open_price, high, low, close)
-            and low <= min(open_price, close) <= max(open_price, close) <= high)
+    return _numeric_bar(open_price, high, low, close) is not None
 
 
 def signal_rejection(policy, open_price, high, low, close):
+    bar = _numeric_bar(open_price, high, low, close)
+    if bar is None:
+        return "invalid_signal_ohlc"
     if not policy.candle_filter:
         return None
-    if not valid_bar(open_price, high, low, close):
-        return "invalid_signal_ohlc"
+    open_price, high, low, close = bar
     if high <= low:
         return "zero_range_signal"
     if close < open_price:
@@ -126,6 +145,56 @@ def position_budget(policy, nav, slot, stop, buy_friction, sell_friction):
     return min(slot, nav * policy.risk_per_trade / loss_fraction)
 
 
+LEADER_SALE = 'SELL (Hoán đổi 50% tỷ trọng cho Leader)'
+MACRO_SALE = 'SELL (Cắt Macro gãy MA100)'
+
+
+def merge_pending_sells(orders):
+    """One order per ticker. A whole-position exit wins in either input order."""
+    result = {}
+    for ticker, reason in orders:
+        if ticker not in result or result[ticker] == LEADER_SALE:
+            result[ticker] = reason
+    return result
+
+
+@dataclass(frozen=True)
+class ExitPlan:
+    reason: str | None = None
+    keep_rebalance: bool = False
+    starts_cooldown: bool = False
+
+
+def plan_priority_exit(*, profit_margin, stop, member, portfolio_stop, macro_breakdown,
+                       asymmetric, rebalance, qty):
+    """Plan a new order for a settled position without a pending full exit.
+
+    An ATR stop has first priority in the trade log. A simultaneous portfolio
+    stop in a macro breakdown still starts cooldown. A later trailing exit may
+    supersede a proposed partial order, never a full order.
+    """
+    has_close = profit_margin is not None and math.isfinite(profit_margin)
+    if has_close and profit_margin <= stop:
+        return ExitPlan(f'SELL (Cắt lỗ động ATR {stop*100:.1f}%)',
+                        starts_cooldown=portfolio_stop and macro_breakdown)
+    if portfolio_stop:
+        return ExitPlan('SELL (Portfolio Stop -18%)', starts_cooldown=macro_breakdown)
+    if not member:
+        return ExitPlan('SELL (Rời rổ VN30)')
+    if not has_close:
+        return ExitPlan(keep_rebalance=rebalance)
+    below_ten = profit_margin < 0.10 and not math.isclose(profit_margin, 0.10, rel_tol=1e-12)
+    if macro_breakdown:
+        cushion = 0.05 if asymmetric else 0.03
+        if profit_margin < cushion and not math.isclose(profit_margin, cushion, rel_tol=1e-12):
+            return ExitPlan(MACRO_SALE, starts_cooldown=True)
+        # The macro branch postpones a still-eligible swap. At +10% it expires.
+        return ExitPlan(keep_rebalance=rebalance and below_ten)
+    if rebalance and below_ten and qty >= 200:
+        return ExitPlan(LEADER_SALE)
+    return ExitPlan()
+
+
 def opening_sell_price(open_price, reference_close):
     """Defer an opening order near a daily limit down; no future bar consulted.
 
@@ -134,7 +203,8 @@ def opening_sell_price(open_price, reference_close):
     """
     if not valid_prices(open_price):
         return None
-    if valid_prices(reference_close) and open_price <= reference_close * 0.932:
+    open_price = float(open_price)
+    if valid_prices(reference_close) and open_price <= float(reference_close) * 0.932:
         return None
     return open_price
 
@@ -146,9 +216,12 @@ def stop_fill_price(open_price, high, low, close, reference_close, stop_price,
     A stop touched only in the morning of settlement day cannot be inferred
     from daily OHLC. Locked limit-down bars remain held; never force a fill.
     """
-    if not valid_bar(open_price, high, low, close) or not valid_prices(stop_price):
+    bar = _numeric_bar(open_price, high, low, close)
+    if bar is None or not valid_prices(stop_price):
         return None
-    if valid_prices(reference_close) and high <= reference_close * 0.932:
+    open_price, high, low, close = bar
+    stop_price = float(stop_price)
+    if valid_prices(reference_close) and high <= float(reference_close) * 0.932:
         return None
     if settlement_day:
         return close if close <= stop_price else None

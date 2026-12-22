@@ -49,6 +49,9 @@ jobs:
           python -m pip install --extra-index-url https://vnstocks.com/api/packages "vnstock>=6.0.1,<7" "vnstock-oapi>=0.1.0,<1" || echo "Optional FHSC client unavailable; keeping Yahoo/TradingView fallback"
           pip install git+https://github.com/rongardF/tvdatafeed.git || echo "Optional TradingView fallback unavailable; keeping remaining strict sources"
 
+      - name: Test provider and portfolio behavior with replay dependencies
+        run: python -m unittest tests.test_market_data tests.test_sell_priority
+
       - name: Download one shared OHLCV snapshot
         env:
           HISTORY_START: ${{ inputs.history_start }}

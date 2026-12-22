@@ -3,6 +3,7 @@ import ast
 from contextlib import redirect_stderr
 import io
 import math
+import os
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -31,6 +32,50 @@ def result(win_rate=25.53, net_return=60.23, profit_factor=2.50):
             'exclude_vic_pdr': {'excess_over_cash_pp': 8.0, 'return_pct': 40.0},
         },
     }
+
+
+class ReplaySettingsTests(unittest.TestCase):
+    expected = {
+        'BACKTEST_START_DATE': '2022-01-01',
+        'ENABLE_DYNAMIC_PERCENTILE_AI': True, 'ENABLE_ASYMMETRIC_ATR_EXIT': True,
+        'ENABLE_MA20_SLOPE_FILTER': True, 'ENABLE_ANTI_CHASE_FILTER': True,
+        'MAX_PER_SECTOR': 2, 'MAX_PER_ECOSYSTEM': 2,
+        'HARD_STOPLOSS_FLOOR': -0.10, 'ATR_STOPLOSS_MULTIPLIER': 2.5,
+        'AI_PERCENTILE_FLOOR': 0.55, 'AI_PERCENTILE_CAP': 0.60,
+    }
+
+    def test_hostile_shell_cannot_change_any_replay_setting(self):
+        from run_audit import strategy_settings
+        self.assertEqual(strategy_settings({}), self.expected)
+        shell = {key: '0' for key in self.expected}
+        shell.update(AI_PERCENTILE_FLOOR='0.45', AI_PERCENTILE_CAP='0.95', DUAL_MODE='true')
+        with patch.dict(os.environ, shell):
+            os.environ.pop('QUANT_OFFLINE', None)
+            before = dict(os.environ)
+            self.assertEqual(strategy_settings(os.environ)['AI_PERCENTILE_FLOOR'], 0.45)
+            with validate_winrate.replay_environment() as protocol:
+                self.assertEqual(strategy_settings(os.environ), self.expected)
+                self.assertEqual(strategy_settings(protocol), self.expected)
+                self.assertTrue(self.expected.keys() <= protocol.keys())
+                self.assertEqual(os.environ['QUANT_OFFLINE'], '1')
+                self.assertEqual(os.environ['DUAL_MODE'], 'false')
+            self.assertEqual(dict(os.environ), before)
+
+    def test_real_main_restores_environment_on_early_exit(self):
+        with (patch.dict(os.environ, AI_PERCENTILE_FLOOR='0.45', ENTRY_MODE='quality'),
+              patch.object(validate_winrate.importlib.util, 'find_spec', return_value=object()),
+              redirect_stderr(io.StringIO()) as stderr):
+            before = dict(os.environ)
+            with self.assertRaises(SystemExit):
+                validate_winrate.main(['--data-dir', str(ROOT/'tests'/'nonexistent')])
+            self.assertIn('Missing OHLCV files', stderr.getvalue())
+            self.assertEqual(dict(os.environ), before)
+
+    def test_invalid_percentile_limits_fail_before_execution(self):
+        from run_audit import strategy_settings
+        for floor, cap in [('0.61', '0.60'), ('nan', '0.6'), ('0.55', 'inf'), ('-1', '1')]:
+            with self.subTest(floor=floor, cap=cap), self.assertRaises(ValueError):
+                strategy_settings({'AI_PERCENTILE_FLOOR': floor, 'AI_PERCENTILE_CAP': cap})
 
 
 class DeclaredWinRateTargetTests(unittest.TestCase):
@@ -189,6 +234,9 @@ class ValidationWorkflowTests(unittest.TestCase):
         self.assertLess(self.workflow.index('python download_all_data.py'),
                         self.workflow.index('python validate_winrate.py'))
         self.assertIn("python-version: '3.11'", self.workflow)
+        integration = self.workflow.index('python -m unittest tests.test_market_data tests.test_sell_priority')
+        self.assertLess(self.workflow.index('pip install -r requirements-winrate.txt'), integration)
+        self.assertLess(integration, self.workflow.index('python download_all_data.py'))
 
     def test_validation_installs_optional_last_resort(self):
         install = self.workflow.split('      - name: Install replay dependencies', 1)[1].split(
