@@ -1,48 +1,29 @@
 {
-  "created_utc": "2026-12-21T18:11:35.350554+00:00",
-  "entry_mode": "balanced",
-  "entry_policy": {
-    "name": "balanced",
-    "candle_filter": true,
-    "index_slopes": false,
-    "min_close_location": 0.6,
-    "max_open_gap_atr": 0.75,
-    "max_open_gap_pct": 0.04,
-    "risk_per_trade": 0.015,
-    "profit_guard": false
-  },
-  "effective_config": {
-    "backtest_start_date": "2022-01-01",
-    "dynamic_ai": true,
-    "asymmetric_exit": true,
-    "index_slopes": true,
-    "anti_chase": true,
-    "max_per_sector": 2,
-    "max_per_ecosystem": 2,
-    "stop_floor": -0.1,
-    "atr_multiple": 2.5
-  },
+  "created_utc": "2026-12-22T16:39:56.489348+00:00",
   "sha256": {
-    "data/markets_database10years.csv": "917bc8d879df0a26073d08e11dc8cef5b5c42f5761e614f4859705cc95a82ea9",
-    "execution_policy.py": "0e049b475a657cc893269816888978538a676984182dbf81142a9bc737acfe9f",
+    "data/markets_database10years.csv": "b62205138c52a34e3b5fb88ceb7f62d8d4c789a7066162103d3a31051248d79d",
+    "execution_policy.py": "3dcd39fcb9fc0dd986017a77a256f2fad6a703a63b20ad15aeede6a65d78cd30",
+    "macro_quality.py": "25f5a5d19dee20f7d9ce1ba4bcfbcb7f7877b31c49fbc14abca7fbb2e85db803",
+    "market_data.py": "244130b10786298448c6971fe3597fc301e5a62ed24c0c0ec950b2635b5c5a3f",
     "models/xgboost_model_2022.json": "2305dead90c06540d4f5474f8c7a4127b08b85e10114dbdfe8a257908d6e18dc",
     "models/xgboost_model_2023.json": "47b3849010611e09fd2d5a8762d35efbc8543743564ff2a0552350d31888f8ba",
     "models/xgboost_model_2024.json": "aee389374364a1bce78299ff50ff8d88b45ef58d09811f842013769d5787d377",
     "models/xgboost_model_2025.json": "c3fe37070c453c43a5618b4eb30251759e12a9a72e1ce5ce0fa8e1a6941c2c3e",
     "models/xgboost_model_2026.json": "8c0431297b9d32b46649705102034aca7fe5484bf042482f488c7ea6b276b994",
     "models/xgboost_ultimate.json": "8c0431297b9d32b46649705102034aca7fe5484bf042482f488c7ea6b276b994",
-    "quant_bot.py": "795640d4cc8a6d3507108e1efe019fbd6267f79789b2a80b2b91709d252318df",
-    "run_audit.py": "8da3237ef853448f6328998b9815f8f4eb2bff59df8be8c41e72151fe56e8c23",
-    "vn30_universe.py": "1b4a10ce90edbec98b01eac5567ad56f83fdc6d3a7f807d2b94e269a2183fae0"
+    "ohlcv_quality.py": "52c3ec382583722da1b3be6e8dd440125c27116dd96547d7e9b9cb4d1e3ebe1d",
+    "quant_bot.py": "4cee82080891c684161d347ee49ce2d1208c9d16be50168c65d3c2f02d171296",
+    "run_audit.py": "e265dfb05200c6de34317a3831d03dc07d8a9a56b089b79b1b6b4ca8ae916374",
+    "vn30_universe.py": "70d4eed382cca381ba832e628ec7b4c85e4c272975bce04b6e330aad7285933d"
   },
   "input_frames_sha256": {
-    "market": "574cccbb3dadb24b3e50df08bb549c54e4f03eb2c3f7aa76ac96a169fd089e4b",
-    "open": "c24c502eeec8767f47baf634d970badea48e1e840a4e22891d09aa67c01df57d",
-    "high": "7d7e95720377b7a25dcaf5019593fdb9df95bc873c735faa0ae9ca479eee1552",
-    "low": "5f80ec88b666ed803750d133f8fba4b343ef3872111ca51c6f7fcc65a775f1e2",
-    "close": "924a9c766f0bee8b1c4e13c8272f21ab6bc662c30241b76b97bb4981f2eb8216",
-    "volume": "eecf7fdd6991a89e0d132dedec302fca444e4973aa0ca38a90c3b2fff7cb7576",
-    "ai_scores": "d30821d806021631b8bdf103882ba4daf511ba094edf63dc2f4feb0faf9f3ab9"
+    "market": "41f79d3a23f04bac34cf4ae1708f0aca8765e7c2c39ddbbf0685af2fb3f645cd",
+    "open": "babf392dc7128cb790de9dc3fb747bc52ed8189501ea70059cf8e9aa9b4b9b3d",
+    "high": "fbd8dc7b89e2fe1bd17aea75d0d5b24970b0208982dcf981a07526bac9c700a5",
+    "low": "a29a2d5c4f7bc35f921b8360946ebabab9541010137c0df59b4d2a8eda828166",
+    "close": "1725efcc21f67668cdff9f058550657f90ab5c4b9fbdbb283b2fcba5c3f1e8b4",
+    "volume": "c86517ef29cd660d893584d928f135c6a43c14172795e34a7528ed69b3eb5e6a",
+    "ai_scores": "07e1f16d5847742a440483a65ee40600d08d91689e27fadf85e7de0d0a497880"
   },
   "versions": {
     "python": "3.11.18",
@@ -66,6 +47,7 @@
     "DPM",
     "DRC",
     "EIB",
+    "FLC",
     "FPT",
     "GAS",
     "GMD",
@@ -77,6 +59,7 @@
     "HNG",
     "HPG",
     "HSG",
+    "HVG",
     "IJC",
     "ITA",
     "KBC",
@@ -125,12 +108,40 @@
     "VSH"
   ],
   "missing_tickers": [
-    "FLC",
-    "HVG",
     "PVF",
     "ROS"
   ],
   "modeled_order_fills": true,
   "ai_target": "30-session return above VNINDEX; AI score is not completed-trade win probability",
-  "historical_claim": "Annual walk-forward; data availability and strategy selection still require validation"
+  "historical_claim": "Annual walk-forward; data availability and strategy selection still require validation",
+  "entry_mode": "balanced",
+  "entry_policy": {
+    "name": "balanced",
+    "candle_filter": true,
+    "index_slopes": false,
+    "min_close_location": 0.6,
+    "max_open_gap_atr": 0.75,
+    "max_open_gap_pct": 0.04,
+    "risk_per_trade": 0.015,
+    "profit_guard": false
+  },
+  "effective_config": {
+    "backtest_start_date": "2022-01-01",
+    "initial_capital": 100000000.0,
+    "dynamic_ai": true,
+    "min_breadth_members": 15,
+    "ai_percentile_floor": 0.55,
+    "ai_percentile_cap": 0.6,
+    "asymmetric_exit": true,
+    "index_slopes": true,
+    "anti_chase": true,
+    "max_per_sector": 2,
+    "max_per_ecosystem": 2,
+    "stop_floor": -0.1,
+    "atr_multiple": 2.5
+  },
+  "comparison_modes": [
+    "balanced",
+    "profit_guard"
+  ]
 }
