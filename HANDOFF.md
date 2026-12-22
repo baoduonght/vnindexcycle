@@ -1,6 +1,6 @@
 # VNINDEXCYCLE — Antigravity / Codex
 
-STATUS: READY_FOR_REVIEW
+STATUS: APPROVED
 
 Vòng lặp: 2 / 3
 
@@ -286,7 +286,7 @@ Phạm vi: bản sửa sau khi PR #1 đã vào `main`. Kết luận `APPROVED` �
 
 ## 7. Khôi phục kho vĩ mô và chặn ghi đè khi thiếu dữ liệu — 22/12/2026
 
-**Phạm vi duyệt:** Antigravity đã đối chiếu bản `469b1c6` ở mục 6. Bản sửa vĩ mô dưới đây chờ đối chiếu riêng. Lượt chạy được ghi ở mục 6 đã dùng dữ liệu thiếu US10Y; kết quả đó chỉ xác nhận bot chạy được, không dùng để đánh giá tín hiệu.
+**Phạm vi duyệt:** Antigravity đã đối chiếu bản `469b1c6` ở mục 6 và duyệt bản sửa vĩ mô `8606f0e` (`APPROVED`). Lượt chạy ở mục 6 dùng dữ liệu thiếu US10Y; kết quả đó chỉ xác nhận bot chạy được, không dùng để đánh giá tín hiệu.
 
 | Phiên bản | Dòng CSV | DXY | US10Y | USD_VND |
 |---|---:|---:|---:|---:|
@@ -294,6 +294,10 @@ Phạm vi: bản sửa sau khi PR #1 đã vào `main`. Kết luận `APPROVED` �
 | `e6ad2b7` (22:12 giờ VN) | 4.060 | 3.915 | 0 | 4.052 |
 | `eb2a39d` (22:49 giờ VN) | 4.060 | 3.915 | 3.913 | 0 |
 | Sau khôi phục (01/06/2011–22/12/2026) | 4.060 | 3.915 | 3.913 | 4.052 |
+
+**Đối chiếu độc lập của Antigravity (22/12/2026):** bốn CSV khớp nhau. Kiểm tra toàn bộ 4.060 dòng với `warmup=120` đạt yêu cầu, thiếu 145 dòng DXY, 147 dòng US10Y và 8 dòng USD_VND. Python 3.12: 262/262 test qua trong 19,951 giây, `py_compile` qua 9/9 file và `git diff --check` sạch.
+
+**Ghi chú không chặn:** mốc bắt đầu truy vấn VNDirect ở `macro_database.py:61` muộn hơn 00:00 giờ Việt Nam 7 tiếng. Ba cột vĩ mô của bản đã duyệt đều có giá trị ngày 01/06/2011. `_real_bars()` từ chối ngày giao dịch trùng trước khi gọi `load_model_macro()`. Cả bốn CSV trong Git dùng LF. Phạm vi duyệt không bao gồm việc xác nhận đủ nến OHLCV để huấn luyện lại từ 2012.
 
 **Nguyên nhân:** cả hai workflow gọi `macro_database.py`. Bản cũ chỉ xét bảng tổng không rỗng nên một mã lỗi trong batch Yahoo vẫn có thể ghi trắng cả cột. Không có log cấp nhà cung cấp để kết luận vì sao từng mã bị trống (API log của Actions trả 403). Git lưu LF ở cả hai commit; CRLF là chuyển đổi khi checkout trên Windows.
 
