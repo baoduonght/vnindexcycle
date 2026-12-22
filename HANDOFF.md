@@ -268,3 +268,47 @@ uv run --offline --no-project --python 3.12 python -m py_compile execution_polic
 - **Codex:** tạo hai bản sao tạm từ `git archive f2370f0`. Bản gốc chạy **215/215** (1,278 giây); bản thứ hai chỉ chép đè/thêm đúng 18 file ở trên, chạy **251/251** (5,480 giây), không bỏ qua test. Cùng Python 3.12.16, cùng bộ thư viện ngoại tuyến. Dấu kiểm trùng khớp, `py_compile` qua 16/16, `git diff --check` trả mã 0.
 - **Hiệu chỉnh sau đối chiếu:** mở rộng dẫn chiếu đến lời gọi stress (`validate_winrate.py:524–526`), đủ OHLC (`quant_bot.py:696–703`), nhánh bỏ nến lỗi (`:1117–1118`), giá stop trả về (`execution_policy.py:236`) và cuối danh sách file (`run_tests.py:34`). Theo nội dung trên đĩa, `write_manifest` ở `quant_bot.py:1643`, tính lợi nhuận ở `:1646`, `AI_PERCENTILE_CAP` ở `:146` và điều kiện ATR ở `execution_policy.py:177`.
 - **Phạm vi mặc định:** `stop_fraction` gọi riêng vẫn có mặc định `−0.085 / 2.2` (`execution_policy.py:95`, `tests/test_execution_policy.py:144–147`). Bot và replay truyền tường minh bộ tham số chiến lược, mặc định `−0.10 / 2.5` (`quant_bot.py:326–341`). Ghi nguyên tử áp dụng cho `run_manifest.json` của bot; `manifest.json`, `comparison.json` và `comparison.md` riêng của validator vẫn dùng `write_text` (`validate_winrate.py:495,546–550`).
+
+## 6. Sửa lỗi GitHub Actions sau vòng duyệt — 22/12/2026
+
+Phạm vi: bản sửa sau khi PR #1 đã vào `main`. Kết luận `APPROVED` ở các mục trên áp dụng cho vòng 2/3 trước khi lỗi này xuất hiện. Phần dưới ghi kết quả kiểm tra của Codex trên bản sửa mới, chưa phải kết quả chạy lại trên GitHub Actions.
+
+**Sự cố:** lượt `51092070415` chạy trên `main` tại `6040e94` bị dừng ở `prepare_inputs()` trước khi gửi Telegram. Khi yêu cầu lịch sử từ 2012, DNSE có 15 nến VNINDEX không hợp lệ trong 2012–2019 (ví dụ Open 410,11 > High 409,97 ngày 10/02/2012). VNDirect có một nến Close 903,98 < Low 904,69 ngày 29/09/2020. TCBS trả 404, còn TradingView thiếu module. Bộ kiểm tra loại cả chuỗi mặc dù các nến lỗi đều trước kỳ dùng cho tín hiệu.
+
+**Thay đổi so với `e6ad2b7`:**
+
+- `quant_bot.py` và `market_data.py`: yêu cầu dữ liệu mạng từ một năm trước `BACKTEST_START_DATE` (mặc định 01/01/2021), ưu tiên VNDirect cho khoảng này. Đọc toàn bộ ngày trước khi loại phần lịch sử ngoài cửa sổ nếu nhà cung cấp bỏ qua mốc yêu cầu. Trong kỳ, nến sai hoặc ngày trùng vẫn loại toàn bộ nguồn. Không vá giá, ghép chuỗi hay dựng nến từ Close. Log có ngày và giá lỗi, nguồn VNINDEX thành công và số phiên.
+- `ohlcv_quality.py` và `validate_winrate.py`: dùng chung điều kiện tối thiểu 200 phiên VNINDEX trước kỳ chạy và ít nhất một phiên trong kỳ. Nguồn mạng không đủ lịch sử sẽ bị loại. CSV cục bộ vẫn được kiểm tra nguyên vẹn.
+- `market_data.py` và `train_bot.py`: thêm nguồn dự phòng KBS cho cổ phiếu, xác nhận đúng mã, đổi riêng giá OHLC từ đồng sang nghìn đồng, giữ nguyên khối lượng. Luồng huấn luyện vẫn yêu cầu dữ liệu từ 2012; không rút ngắn lịch sử huấn luyện. Dựng lại mô hình từ đầu vẫn cần nguồn lịch sử đầy đủ, hợp lệ.
+- `tests/test_market_data.py`: 4 test hồi quy về nến cũ sai, biên 199/200 phiên và chuyển nguồn, ngày bắt đầu tùy chỉnh cùng TradingView/CSV, đúng mã và đơn vị KBS.
+
+**Kết quả trên Python 3.11.18:** `run_tests.py` qua 255/255, `py_compile` qua 6/6 file Python, `git diff --check` sạch. Trong thư mục tạm, `python train_bot.py` nhận đủ mô hình đã đóng băng và bỏ qua huấn luyện; `python quant_bot.py` chạy dữ liệu thật với `DUAL_MODE=true`, không có thông tin Telegram, trả mã 0. VNDirect cung cấp 1.487 phiên VNINDEX (04/01/2021–22/12/2026), gồm 250 phiên khởi động. Nạp 72/74 mã lịch sử (thiếu PVF và ROS), đủ 30/30 mã hiện tại. Cả hai mode có 1.237 phiên NAV, cùng hash đầu vào; báo cáo gốc trùng `balanced`, có hai bản xem trước Telegram. Không gửi Telegram thật hoặc thay báo cáo, mô hình hay dữ liệu của repo.
+
+## 7. Khôi phục kho vĩ mô và chặn ghi đè khi thiếu dữ liệu — 22/12/2026
+
+**Phạm vi duyệt:** Antigravity đã đối chiếu bản `469b1c6` ở mục 6 và duyệt bản sửa vĩ mô `8606f0e` (`APPROVED`). Lượt chạy ở mục 6 dùng dữ liệu thiếu US10Y; kết quả đó chỉ xác nhận bot chạy được, không dùng để đánh giá tín hiệu.
+
+| Phiên bản | Dòng CSV | DXY | US10Y | USD_VND |
+|---|---:|---:|---:|---:|
+| `6040e94` (đến 21/12) | 4.057 | 3.914 | 3.912 | 4.051 |
+| `e6ad2b7` (22:12 giờ VN) | 4.060 | 3.915 | 0 | 4.052 |
+| `eb2a39d` (22:49 giờ VN) | 4.060 | 3.915 | 3.913 | 0 |
+| Sau khôi phục (01/06/2011–22/12/2026) | 4.060 | 3.915 | 3.913 | 4.052 |
+
+**Đối chiếu độc lập của Antigravity (22/12/2026):** bốn CSV khớp nhau. Kiểm tra toàn bộ 4.060 dòng với `warmup=120` đạt yêu cầu, thiếu 145 dòng DXY, 147 dòng US10Y và 8 dòng USD_VND. Python 3.12: 262/262 test qua trong 19,951 giây, `py_compile` qua 9/9 file và `git diff --check` sạch.
+
+**Ghi chú không chặn:** mốc bắt đầu truy vấn VNDirect ở `macro_database.py:61` muộn hơn 00:00 giờ Việt Nam 7 tiếng. Ba cột vĩ mô của bản đã duyệt đều có giá trị ngày 01/06/2011. `_real_bars()` từ chối ngày giao dịch trùng trước khi gọi `load_model_macro()`. Cả bốn CSV trong Git dùng LF. Phạm vi duyệt không bao gồm việc xác nhận đủ nến OHLCV để huấn luyện lại từ 2012.
+
+**Nguyên nhân:** cả hai workflow gọi `macro_database.py`. Bản cũ chỉ xét bảng tổng không rỗng nên một mã lỗi trong batch Yahoo vẫn có thể ghi trắng cả cột. Không có log cấp nhà cung cấp để kết luận vì sao từng mã bị trống (API log của Actions trả 403). Git lưu LF ở cả hai commit; CRLF là chuyển đổi khi checkout trên Windows.
+
+**Khôi phục:** lấy `eb2a39d` làm gốc, chỉ phục hồi `USD_VND` đúng ngày từ `e6ad2b7` vào `data/markets_database10years.csv`, `data/vn_markets_database10years.csv` và `data/markets_database_now.csv`. File global của `eb2a39d` đã có đủ US10Y. Không nội suy hay sao chép từ ngày khác.
+
+**Bảo vệ:**
+
+- `macro_database.py` tải lại riêng mã bị trống, dừng nếu một trong ba mã bắt buộc vẫn lỗi. Kiểm tra bản mới trước khi ghép kho cũ cùng ngày, bảo vệ vùng đệm trước 2012 và ngày cập nhật từng cột. Tạo đủ bốn CSV trong thư mục tạm rồi thay từng file bằng `os.replace`, file tổng cuối cùng.
+- `macro_quality.py` dùng chung cho `quant_bot.py`, `train_bot.py` và `validate_winrate.py`. Kiểm tra ngày, số hợp lệ, tỷ lệ thiếu tối đa 10%, chuỗi thiếu tối đa 5 dòng, khả năng tính Z-score sau độ trễ một phiên. Bot kiểm tra ngay sau khi nhận VNINDEX, trước khi tải cổ phiếu; validator giữ 120 phiên khởi động. `run_audit.py` và snapshot tính cả module mới.
+- `tests/test_macro_database.py`, `tests/test_market_data.py` và `run_tests.py`: thêm 7 test, giữ nguyên hai file AST contract gốc.
+
+**Kiểm chứng tại máy:** 262/262 test (3.11: 18,202 giây; 3.12: 16,616 giây); `py_compile` 9/9 file Python trên cả hai phiên bản. Phát lại cả hai CSV lỗi: cả bước xuất lẫn nạp dữ liệu đều từ chối đúng cột. Bản sửa qua kiểm tra lịch VNDirect (1.419 dòng vĩ mô tính cả 120 phiên khởi động, thiếu lần lượt 50/52/5 dòng). Tải lại trong thư mục tạm cho số quan sát như bảng trên; hai API dòng tiền phụ timeout. Tái xuất bản đã khôi phục cho bốn file giống từng byte sau chuẩn hóa LF.
+
+**Chạy thử với model có sẵn:** 99.523/99.523 dòng vào `predict_proba` đủ ba Z-score hữu hạn (gồm khởi động); cả hai mode chạy 1.237 phiên 04/01/2022–22/12/2026 với cùng hash đầu vào. Đủ 30/30 mã hiện tại, thiếu PVF và ROS trong rổ lịch sử. Chặn gửi Telegram. Không ghi lại model hay báo cáo. Lịch vĩ mô phủ cả 3.700 mốc DNSE từ 2012; việc này không xác nhận OHLCV giai đoạn đó hợp lệ cho huấn luyện lại.

@@ -77,6 +77,18 @@ def _issue(csv_row, stamp, reasons, raw_values, parsed_values=None, **extra):
     }
 
 
+def require_index_coverage(before, in_period, start_date):
+    """A full MA200 warmup and at least one replay session are required."""
+    reasons = []
+    if before < 200:
+        reasons.append(f'at least 200 market rows strictly before {start_date} are required; found {before}')
+    if not in_period:
+        reasons.append(f'at least one market row on or after {start_date} and before the cutoff is required')
+    if reasons:
+        counts = {'warmup_rows': before, 'in_period_rows': in_period}
+        raise OHLCVValidationError('VNINDEX', [_issue(None, None, reasons, {}, counts)])
+
+
 def _materialize_rows(rows, symbol):
     try:
         return list(rows)

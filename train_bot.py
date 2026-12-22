@@ -8,6 +8,7 @@ import logging
 import sys
 import os
 import datetime
+from macro_quality import load_model_macro
 from market_data import (HTTP_HEADERS, breadth_above_ma50, decode_ohlcv, fallback_ohlcv,
                          ohlcv_sources, read_local_ohlcv, require_real_ohlcv)
 
@@ -104,7 +105,7 @@ def fetch_ticker_data(symbol, n_bars=4000):
             if response.status_code != 200:
                 logging.warning('%s: %s HTTP %s', symbol, source, response.status_code)
                 continue
-            return decode_ohlcv(response.json(), source)
+            return decode_ohlcv(response.json(), source, symbol=symbol)
         except (requests.RequestException, KeyError, ValueError, TypeError, OverflowError) as exc:
             logging.warning('Cannot load %s from %s: %s', symbol, source, exc)
     return fallback_ohlcv(symbol, n_bars)
@@ -147,6 +148,7 @@ def main():
     print("1. Đang tải Market Proxy (VNINDEX)...")
     vnindex_raw = fetch_ticker_data('VNINDEX', n_bars=4500)
     require_real_ohlcv(vnindex_raw, 'VNINDEX')
+    macro_df = load_model_macro(vnindex_raw['Date'])
 
     vnindex_df = vnindex_raw.rename(columns={'Close': 'VNINDEX'}).drop_duplicates(subset=['Date'], keep='last').sort_values('Date').reset_index(drop=True)
     vnindex_df['MA50'] = vnindex_df['VNINDEX'].rolling(50, min_periods=20).mean()
@@ -213,13 +215,7 @@ def main():
     # 3. CHUẨN BỊ TẬP DỮ LIỆU ĐỂ AI HỌC (TRAIN DATA)
     # ==========================================
     print("3. Khởi tạo màng lưới tính toán & Đồng bộ Vĩ mô + Độ rộng...")
-    try:
-        macro_df = pd.read_csv('data/markets_database10years.csv')
-        macro_df = macro_df[['Date', 'DXY', 'US10Y', 'USD_VND']].copy()
-        macro_df['Date'] = pd.to_datetime(macro_df['Date']).dt.strftime('%Y-%m-%d')
-        macro_df = macro_df.drop_duplicates(subset=['Date'], keep='last').sort_values('Date').reset_index(drop=True)
-    except Exception as e:
-        sys.exit(f"🛑 LỖI ĐỌC FILE VĨ MÔ: {e}")
+    macro_df = macro_df[['Date', 'DXY', 'US10Y', 'USD_VND']].copy()
 
     # LÀM SẠCH TỶ GIÁ USD/VND (Xử lý đơn vị nghìn 21.055, 21.0 và dị biệt 3210, 3211)
     # TUYỆT ĐỐI KHÔNG dùng interpolate() hay bfill() (chống rò rỉ dữ liệu tương lai / Look-ahead Bias)
