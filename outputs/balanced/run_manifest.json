@@ -1,7 +1,7 @@
 {
-  "created_utc": "2026-12-22T16:39:56.489348+00:00",
+  "created_utc": "2026-12-23T15:59:50.756288+00:00",
   "sha256": {
-    "data/markets_database10years.csv": "b62205138c52a34e3b5fb88ceb7f62d8d4c789a7066162103d3a31051248d79d",
+    "data/markets_database10years.csv": "a250d9c884e2ea5480f86e6ef8bf02f6ac5b0b816921914f8762da27b7c45ec5",
     "execution_policy.py": "3dcd39fcb9fc0dd986017a77a256f2fad6a703a63b20ad15aeede6a65d78cd30",
     "macro_quality.py": "25f5a5d19dee20f7d9ce1ba4bcfbcb7f7877b31c49fbc14abca7fbb2e85db803",
     "market_data.py": "244130b10786298448c6971fe3597fc301e5a62ed24c0c0ec950b2635b5c5a3f",
@@ -17,13 +17,13 @@
     "vn30_universe.py": "70d4eed382cca381ba832e628ec7b4c85e4c272975bce04b6e330aad7285933d"
   },
   "input_frames_sha256": {
-    "market": "41f79d3a23f04bac34cf4ae1708f0aca8765e7c2c39ddbbf0685af2fb3f645cd",
-    "open": "babf392dc7128cb790de9dc3fb747bc52ed8189501ea70059cf8e9aa9b4b9b3d",
-    "high": "fbd8dc7b89e2fe1bd17aea75d0d5b24970b0208982dcf981a07526bac9c700a5",
-    "low": "a29a2d5c4f7bc35f921b8360946ebabab9541010137c0df59b4d2a8eda828166",
-    "close": "1725efcc21f67668cdff9f058550657f90ab5c4b9fbdbb283b2fcba5c3f1e8b4",
-    "volume": "c86517ef29cd660d893584d928f135c6a43c14172795e34a7528ed69b3eb5e6a",
-    "ai_scores": "07e1f16d5847742a440483a65ee40600d08d91689e27fadf85e7de0d0a497880"
+    "market": "b9b66dd0a988f50d771efe68653a75768c43ade2f9dbdc36ff8fc4962d10d6e9",
+    "open": "4399c330659d485302c5aa69ae74444b95f681f3af769eaf5205e534ed3aff58",
+    "high": "8f516d7824701006ae5439bdeb78e82716bc81a8e089b7ebc3f37d2d86e07502",
+    "low": "93ee64d8ae4de48a7ec0a6378f146f75229bd0afe62da700821414e27db86bdc",
+    "close": "0dfc3ba4730fc9e826248fe0ae96548029d8a4e47668d8e7153465794ac45e6d",
+    "volume": "a12cabeff6eaa80a6829d15c302aa0bc011a799e1687a67fe7caa13888bc1cda",
+    "ai_scores": "0ffad930ae868f69881b5a769a753424a80ebcc8b86c8ec9a9fe486bfcf26c5c"
   },
   "versions": {
     "python": "3.11.18",
