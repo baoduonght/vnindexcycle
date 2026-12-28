@@ -1,7 +1,7 @@
 {
-  "created_utc": "2026-12-27T14:59:44.059904+00:00",
+  "created_utc": "2026-12-28T19:25:30.141705+00:00",
   "sha256": {
-    "data/markets_database10years.csv": "42fc6c7213434606a661bfd924746739f273f326e54e3a9cfc9cfa32a5fe35ef",
+    "data/markets_database10years.csv": "4a8a61e153a85e3fea91f6b8ac235b62520cf937ee9231a2d4eb648d0b94ae55",
     "execution_policy.py": "3dcd39fcb9fc0dd986017a77a256f2fad6a703a63b20ad15aeede6a65d78cd30",
     "macro_quality.py": "25f5a5d19dee20f7d9ce1ba4bcfbcb7f7877b31c49fbc14abca7fbb2e85db803",
     "market_data.py": "244130b10786298448c6971fe3597fc301e5a62ed24c0c0ec950b2635b5c5a3f",
@@ -17,13 +17,13 @@
     "vn30_universe.py": "70d4eed382cca381ba832e628ec7b4c85e4c272975bce04b6e330aad7285933d"
   },
   "input_frames_sha256": {
-    "market": "9f2a4ae66504490e18282e32c6870c78c059e78df0aa01cacf503395abf5ac9d",
-    "open": "8232171038619eae5aaf688fab2596c6712e1a7224a3a38172087bfc6e50fe28",
-    "high": "c84bb74d0558e87b03f8e72690c0e9e61432cbfe5785a024d2e60c7cb2679002",
-    "low": "3951f0f1934f78d979c4f88b78417c263559bb0cc93703af2a66b535e083dab9",
-    "close": "7a4e68d9975c9de7da4439780c9d31743904c71aa27538b3b6fa527972ae8b25",
-    "volume": "d29176d0dc9b27ccd8d1a481664fc82b049bf1d1853b13003b6183e4506bf9b3",
-    "ai_scores": "8008b8e69437094fdc205d1a3a828d2dd0137530e8806858ade6661d6b5fc8ac"
+    "market": "f0209ecf21e765868c94c3a62019fe73604608baef657b3ae45a885c16313243",
+    "open": "30c843ee926f306e9c168faf0203a9b513aadd3f65373dc6f621ee608aa90d34",
+    "high": "ce65a85aa86bdea05364bc3eeec8df405d1530bbfc08e10aea60ba7aefcae076",
+    "low": "cfaa452a043a891ec10f8375575d9f5e4b4fce7f6755be29b2eaa17958756f5c",
+    "close": "c832b34f6aaaf50605eb74412be8847a9fa959a37e5ce8016d57ed18f4ae5c1d",
+    "volume": "2d2a5552d75a66512095358c32d037cbb910e4d09ea4e40e84af0ee26032f39e",
+    "ai_scores": "3ab5ead1a1d54f7241b771559959a00437174220f66ad63873722fcb4fceae80"
   },
   "versions": {
     "python": "3.11.18",
@@ -39,14 +39,12 @@
     "BID",
     "BVH",
     "CII",
-    "CSM",
     "CTD",
     "CTG",
     "DGC",
     "DIG",
     "DPM",
     "DRC",
-    "EIB",
     "FLC",
     "FPT",
     "GAS",
@@ -101,15 +99,17 @@
     "VIB",
     "VIC",
     "VJC",
-    "VNM",
     "VPB",
     "VPL",
     "VRE",
     "VSH"
   ],
   "missing_tickers": [
+    "CSM",
+    "EIB",
     "PVF",
-    "ROS"
+    "ROS",
+    "VNM"
   ],
   "modeled_order_fills": true,
   "ai_target": "30-session return above VNINDEX; AI score is not completed-trade win probability",
