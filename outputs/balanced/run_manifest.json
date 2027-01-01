@@ -1,7 +1,7 @@
 {
-  "created_utc": "2026-12-31T16:43:46.263480+00:00",
+  "created_utc": "2027-01-01T16:56:25.825166+00:00",
   "sha256": {
-    "data/markets_database10years.csv": "c106b3da4843c218488f37fe36060ac72eef2f742f3ad9ad42d4194ca33dfdb6",
+    "data/markets_database10years.csv": "0d5960fdd143751e06d44bf478f43f8168e70794057d99a5c487dbe4dace7f19",
     "execution_policy.py": "3dcd39fcb9fc0dd986017a77a256f2fad6a703a63b20ad15aeede6a65d78cd30",
     "macro_quality.py": "25f5a5d19dee20f7d9ce1ba4bcfbcb7f7877b31c49fbc14abca7fbb2e85db803",
     "market_data.py": "244130b10786298448c6971fe3597fc301e5a62ed24c0c0ec950b2635b5c5a3f",
